@@ -93,6 +93,15 @@ priv fn english(word: [u8]) -> W {
             if word == b"noon" { return .Noon }
         }
         5 => {
+            if word == b"tenth" { return .Nth { n: 10 } }
+            if word == b"ninth" { return .Nth { n: 9 } }
+            if word == b"sixth" { return .Nth { n: 6 } }
+            if word == b"fifth" { return .Nth { n: 5 } }
+            if word == b"third" { return .Nth { n: 3 } }
+            if word == b"first" { return .Nth { n: 1 } }
+            if word == b"sixty" { return .Count { n: 60 } }
+            if word == b"fifty" { return .Count { n: 50 } }
+            if word == b"forty" { return .Count { n: 40 } }
             if word == b"clock" { return .Oclock }
             if word == b"thurs" { return .Weekday { n: 3, weak: false } }
             if word == b"march" { return .Month { n: 3, weak: false } }
@@ -113,6 +122,11 @@ priv fn english(word: [u8]) -> W {
             if word == b"start" { return .Start }
         }
         6 => {
+            if word == b"within" { return .In }
+            if word == b"eighth" { return .Nth { n: 8 } }
+            if word == b"fourth" { return .Nth { n: 4 } }
+            if word == b"ninety" { return .Count { n: 90 } }
+            if word == b"eighty" { return .Count { n: 80 } }
             if word == b"oclock" { return .Oclock }
             if word == b"monday" { return .Weekday { n: 0, weak: false } }
             if word == b"friday" { return .Weekday { n: 4, weak: false } }
@@ -131,6 +145,8 @@ priv fn english(word: [u8]) -> W {
             if word == b"midday" { return .Noon }
         }
         7 => {
+            if word == b"seventh" { return .Nth { n: 7 } }
+            if word == b"seventy" { return .Count { n: 70 } }
             if word == b"tuesday" { return .Weekday { n: 1, weak: false } }
             if word == b"january" { return .Month { n: 1, weak: false } }
             if word == b"october" { return .Month { n: 10, weak: false } }
@@ -234,6 +250,8 @@ priv fn spanish(word: [u8]) -> W {
             if word == b"que" { return .Que }
         }
         4 => {
+            if word == b"unas" { return .Few }
+            if word == b"unos" { return .Few }
             if word == b"mayo" { return .Month { n: 5, weak: false } }
             if word == b"sept" { return .Month { n: 9, weak: true } }
             if word == b"hora" { return .Unit { u: .Hour } }
@@ -294,6 +312,10 @@ priv fn spanish(word: [u8]) -> W {
             if word == b"inicio" { return .Start }
         }
         7 => {
+            if word == b"noventa" { return .Count { n: 90 } }
+            if word == b"ochenta" { return .Count { n: 80 } }
+            if word == b"setenta" { return .Count { n: 70 } }
+            if word == b"sesenta" { return .Count { n: 60 } }
             if word == b"viernes" { return .Weekday { n: 4, weak: false } }
             if word == b"domingo" { return .Weekday { n: 6, weak: false } }
             if word == b"febrero" { return .Month { n: 2, weak: false } }
@@ -303,17 +325,22 @@ priv fn spanish(word: [u8]) -> W {
             if word == b"semanas" { return .Unit { u: .Week } }
             if word == b"catorce" { return .Count { n: 14 } }
             if word == b"treinta" { return .Count { n: 30 } }
-            if word == b"primero" { return .First }
+            if word == b"primero" { return .Nth { n: 1 } }
             if word == b"proximo" || word == b"proxima" { return .Next }
             if word == b"despues" { return .After }
             if word == b"finales" { return .Finish }
         }
         8 => {
+            if word == b"cuarenta" { return .Count { n: 40 } }
+            if word == b"veintiun" { return .Count { n: 21 } }
             if word == b"segundos" { return .Unit { u: .Second } }
             if word == b"anteayer" { return .BeforeYesterday }
             if word == b"mediodia" { return .Noon }
         }
         9 => {
+            if word == b"cincuenta" { return .Count { n: 50 } }
+            if word == b"veintidos" { return .Count { n: 22 } }
+            if word == b"veintiuno" { return .Count { n: 21 } }
             if word == b"miercoles" { return .Weekday { n: 2, weak: false } }
             if word == b"setiembre" { return .Month { n: 9, weak: false } }
             if word == b"noviembre" { return .Month { n: 11, weak: false } }
@@ -325,11 +352,22 @@ priv fn spanish(word: [u8]) -> W {
             if word == b"principio" { return .Start }
         }
         10 => {
+            if word == b"veintiocho" { return .Count { n: 28 } }
+            if word == b"veintiseis" { return .Count { n: 26 } }
+            if word == b"veintitres" { return .Count { n: 23 } }
             if word == b"septiembre" { return .Month { n: 9, weak: false } }
             if word == b"diecisiete" { return .Count { n: 17 } }
             if word == b"diecinueve" { return .Count { n: 19 } }
             if word == b"medianoche" { return .Midnight }
             if word == b"principios" { return .Start }
+        }
+        12 => {
+            if word == b"veinticuatro" { return .Count { n: 24 } }
+        }
+        11 => {
+            if word == b"veintinueve" { return .Count { n: 29 } }
+            if word == b"veintisiete" { return .Count { n: 27 } }
+            if word == b"veinticinco" { return .Count { n: 25 } }
         }
         _ => {}
     }

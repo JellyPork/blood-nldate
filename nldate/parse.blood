@@ -87,7 +87,7 @@ priv fn Parser.trusts(p: Parser, i: u64, next: u64) -> bool {
     if i == 0 && next >= p.toks.len() { return true }
     match p.before(i) {
         .On | .Until | .From | .Between | .Next | .Last | .This | .Before | .After => { return true }
-        .By => { return p.w(i) is .Num { .. } }
+        .By => { return p.w(i) is .Num { .. } || p.w(i) is .Month { weak: false, .. } }
         .In => { return true }
         .The if p.lang is .Es && p.w(i) is .Num { .. } => { return true }
         _ => {}
@@ -153,6 +153,17 @@ priv fn Parser.range(mut p: Parser, i: u64) -> Option<Found> {
     p.floor = floor
     p.near = near
     let .Some(b) = second else { return .Some(one) }
+    if b.to is .Some(_) && b.dated && !a.has_time {
+        // "monday to friday from 9 to 5": the hours belong to every day, so only the days are kept.
+        p.floor = start
+        p.near = .Future
+        let days = p.date(j)
+        p.floor = floor
+        p.near = near
+        if days is .Some(d) && d.to is .None && is_day(d.grain) && d.day >= start {
+            return .Some(Found { from: a.from, to: when(d.day, .None, .Day, .None), next: d.next })
+        }
+    }
     if b.to is .Some(_) || !p.ends_at(b.next) { return .Some(one) }
     let end = b.from
     if !b.dated {
@@ -364,8 +375,8 @@ priv fn fixed(day: i64, grain: Grain, next: u64) -> Option<Dated> {
 }
 
 priv fn Parser.date(p: Parser, i: u64) -> Option<Dated> {
-    if p.lang is .Es { if p.spanish_date(i) is .Some(d) { return .Some(d) } }
-    else if p.english_date(i) is .Some(d) { return .Some(d) }
+    let named = if p.lang is .Es { p.spanish_date(i) } else { p.english_date(i) }
+    if named is .Some(d) && d.grain != .Week { return .Some(d) }
     if p.boundary(i) is .Some(d) { return .Some(d) }
     if p.w(i) is .Weekday { n, weak } {
         let j = p.skip_dot(i + 1, weak)
@@ -373,10 +384,51 @@ priv fn Parser.date(p: Parser, i: u64) -> Option<Dated> {
         if p.lang is .Es && p.w(k) == .The { k = k + 1 }
         // "Friday, March 5": the date decides.
         if p.explicit(k) is .Some(d) { return .Some(d) }
+        if p.weekday_number(n, k) is .Some(d) { return .Some(d) }
+        // "tuesday next week", "el martes de la próxima semana".
+        let of = if p.w(j) == .Of { j + 1 } else { j }
+        if p.w(of) == .The { of = of + 1 }
+        if p.week_at(of) is .Some(d) { return fixed(d.day + n, .Day, d.next) }
         if weak && !p.trusts(i, i + 1) { return .None }
         return .Some(Dated { day: p.cyclic_weekday(n), to: .None, grain: .Day, cycle: .Weekly, next: i + 1 })
     }
+    // "next week on tuesday", "la próxima semana, el martes".
+    if p.week_at(i) is .Some(d) {
+        let j = if p.punct(d.next, 44) { d.next + 1 } else { d.next }
+        if p.w(j) == .On || p.w(j) == .The { j = j + 1 }
+        if p.w(j) is .Weekday { n, weak: false } { return fixed(d.day + n, .Day, j + 1) }
+        return .Some(d)
+    }
     p.explicit(i)
+}
+
+/// "next week" and the like at `i`.
+priv fn Parser.week_at(p: Parser, i: u64) -> Option<Dated> {
+    let d = (if p.lang is .Es { p.spanish_date(i) } else { p.english_date(i) })?
+    if d.grain == .Week { .Some(d) } else { .None }
+}
+
+/// "friday the 13th", "martes 13": the nearest month where that day is that weekday.
+priv fn Parser.weekday_number(p: Parser, n: i64, i: u64) -> Option<Dated> {
+    let j = if p.w(i) == .The { i + 1 } else { i }
+    let .Num { n: d, len } = p.w(j) else { return .None }
+    let next = j + 1
+    if p.lang is .En {
+        if p.w(next) != .Ordinal || !p.glued(next) { return .None }
+        next = next + 1
+    } else if !(p.w(next) == .End || (p.is_punct(next) && p.ends_at(next)) || (p.w(next) == .To && p.w(next + 1) == .The)) || p.clock_follows(next) {
+        return .None
+    }
+    if len > 2 || d < 1 || d > 31 { return .None }
+    // Any weekday falls on each day up to 31 within 14 months, or never in range.
+    for k in 0i64..15 {
+        let (y, m, _) = ymd(month_start(p.floor, if p.near is .Future { k } else { -k })?)
+        if day_of(y, m, d.to_i64()) is .Some(day) {
+            let ahead = if p.near is .Future { day >= p.floor } else { day <= p.floor }
+            if ahead && weekday(day) == n { return fixed(day, .Day, next) }
+        }
+    }
+    .None
 }
 
 /// The nearest such weekday in the direction of `near`, today included.
@@ -526,9 +578,15 @@ priv fn Parser.explicit(p: Parser, i: u64) -> Option<Dated> {
             if len == 4 { return p.iso(i, n.to_i64()) }
             if len > 2 { return .None }
             if p.punct(i + 1, 47) && p.glued(i + 1) && p.glued(i + 2) { return p.slashed(i) }
+            if p.dashed(i) is .Some(d) { return .Some(d) }
+            // "el 15 a las 3".
+            if p.lang is .Es && p.before(i) == .The && p.w(i + 1) == .To && p.w(i + 2) == .The && p.clock(i + 1, .None) is .Some(_) {
+                return p.day_only(n.to_i64(), i + 1)
+            }
             p.day_month(i, n.to_i64())
         }
-        .First if p.lang is .Es => p.day_month(i, 1)
+        // "the first of march".
+        .Nth { n } if p.w(i + 1) == .Of => p.day_month(i, n)
         .Month { .. } => p.month_day(i, false)
         .Unit { u } if u == .Day && p.lang is .Es => {
             // "el día 15".
@@ -549,6 +607,19 @@ priv fn Parser.iso(p: Parser, i: u64, year: i64) -> Option<Dated> {
     let .Num { n: d, len: b } = p.w(i + 4) else { return .None }
     if a > 2 || b > 2 { return .None }
     fixed(day_of(year, m.to_i64(), d.to_i64())?, .Day, i + 5)
+}
+
+/// "31-12-2027" and "31.12.2027". Dots always put the day first.
+priv fn Parser.dashed(p: Parser, i: u64) -> Option<Dated> {
+    let sep: u8 = if p.punct(i + 1, 46) { 46 } else { 45 }
+    if !(p.punct(i + 1, sep) && p.glued(i + 1) && p.glued(i + 2) && p.punct(i + 3, sep) && p.glued(i + 3) && p.glued(i + 4)) { return .None }
+    let .Num { n: a, .. } = p.w(i) else { return .None }
+    let .Num { n: b, len } = p.w(i + 2) else { return .None }
+    let .Num { n: y, len: l } = p.w(i + 4) else { return .None }
+    if len > 2 || l != 4 || y < 1000 { return .None }
+    let (m, d) = if sep == 46 || p.order is .DayMonth { (b.to_i64(), a.to_i64()) } else { (a.to_i64(), b.to_i64()) }
+    if sep == 45 && m > 12 && d <= 12 { let t = m; m = d; d = t }
+    fixed(day_of(y.to_i64(), m, d)?, .Day, i + 5)
 }
 
 /// "3/4/2027", "3/4/27", and "3/4" after a word like "on".
@@ -803,6 +874,8 @@ priv fn Parser.clock_after(p: Parser, i: u64, hint: Option<Part>, dated: bool) -
         else if p.w(j) == .To { j = j + 1 }
     } else if p.w(j) == .At || p.punct(j, 64) { j = j + 1; sure = true }
 
+    // "a medio día". Without "a", it's half a day.
+    if es && j > i && p.w(j) == .Half && p.w(j + 1) == (W.Unit { u: .Day }) { return p.finish_clock(12 * 3600, 0, .None, j + 2) }
     if p.w(j) == .Noon { return p.finish_clock(12 * 3600, 0, .None, j + 1) }
     if p.w(j) == .Midnight { return p.finish_clock(0, 1, .None, j + 1) }
     if !es && p.spoken(j, hint) is .Some(c) { return .Some(c) }
@@ -826,8 +899,10 @@ priv fn Parser.clock_after(p: Parser, i: u64, hint: Option<Part>, dated: bool) -
     }
     let tail = p.part(j, false)
     // A range that shares its "pm": "3 to 5pm", "de 3 a 5 de la tarde".
-    if p.joins(j, open) && p.range_end(j + 1) is .Some(b) {
-        let strong = a.colon || !(ha is .Neither) || sure
+    // "el 15 a las 3" is a day and a time.
+    let strong = a.colon || !(ha is .Neither) || sure
+    let day_first = es && !strong && !from && p.w(j) == .To && p.w(j + 1) == .The
+    if !day_first && p.joins(j, open) && p.range_end(j + 1) is .Some(b) {
         if (strong && b.sure) || (strong && from) || (from && dated) || !(b.half is .Neither) || b.part is .Some(_) {
             let half = if ha is .Neither { b.half } else { ha }
             let q: Option<Part> = if b.part is .Some(_) { b.part } else { hint }
@@ -936,7 +1011,14 @@ priv fn Parser.amount(p: Parser, i: u64) -> Option<(i64, u64)> {
             }
             .Some((n.to_i64() * 1000, i + 1))
         }
-        .Count { n } => .Some((n.to_i64() * 1000, i + 1))
+        .Count { n } => {
+            // "twenty-five", "treinta y cinco".
+            if n >= 20 && n % 10 == 0 {
+                let j = if p.punct(i + 1, 45) || (p.lang is .Es && p.w(i + 1) == .And) { i + 2 } else { i + 1 }
+                if p.w(j) is .Count { n: ones } && ones < 10 && p.unit(j + 1) is .Some(_) { return .Some(((n + ones).to_i64() * 1000, j + 1)) }
+            }
+            .Some((n.to_i64() * 1000, i + 1))
+        }
         .Couple => .Some((2000, if p.w(i + 1) == .Of { i + 2 } else { i + 1 }))
         .Few => .Some((3000, i + 1))
         .Half => .Some((500, if p.w(i + 1) == .A { i + 2 } else { i + 1 }))

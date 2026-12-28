@@ -18,7 +18,9 @@ priv enum W {
     Month { n: u8, weak: bool }
     Unit { u: Unit }
     Part { p: Part }
-    A, Half, Quarter, Couple, Few, First
+    A, Half, Quarter, Couple, Few
+    /// "first", "third" and so on. "Second" is a unit.
+    Nth { n: i64 }
     Next, Last, This, Que, Coming
     In, Ago, From, After, Before, Later, Now, Until
     At, On, To, And, Of, The, Between, By, Minus, Past

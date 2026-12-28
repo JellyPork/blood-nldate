@@ -61,6 +61,18 @@ test "English phrases" {
         ("next week", "2027-01-04 Week"),
         ("last month", "2026-11-01 Month"),
         ("next year", "2027-01-01 Year"),
+        ("tuesday next week", "2027-01-05"),
+        ("next week on tuesday", "2027-01-05"),
+        ("thursday next week at 3pm", "2027-01-07T15:00:00"),
+        ("friday the 13th", "2027-08-13"),
+        ("monday to friday", "2027-01-04 .. 2027-01-08"),
+        ("first of march", "2027-03-01"),
+        ("twenty five minutes ago", "2026-12-30T09:50:00"),
+        ("in forty-five minutes", "2026-12-30T11:00:00"),
+        ("within 2 hours", "2026-12-30T12:15:00"),
+        ("31-12-2026", "2026-12-31"),
+        ("12-31-2026", "2026-12-31"),
+        ("31.12.2026", "2026-12-31"),
         ("next march", "2027-03-01 Month"),
         ("last december", "2025-12-01 Month"),
         ("this weekend", "2027-01-02 .. 2027-01-03"),
@@ -148,6 +160,17 @@ test "Spanish phrases" {
         ("próximo miércoles", "2027-01-06"),
         ("viernes pasado", "2026-12-25"),
         ("pasado viernes", "2026-12-25"),
+        ("martes de la próxima semana", "2027-01-05"),
+        ("martes de la semana que viene a las 9", "2027-01-05T09:00:00"),
+        ("próxima semana, el martes", "2027-01-05"),
+        ("martes 13", "2027-04-13"),
+        ("viernes 1 a las 5 de la tarde", "2027-01-01T17:00:00"),
+        ("en treinta y cinco minutos", "2026-12-30T10:50:00"),
+        ("hace veinticinco minutos", "2026-12-30T09:50:00"),
+        ("en unos días", "2027-01-02"),
+        ("a medio día", "2026-12-30T12:00:00"),
+        ("31-12-2026", "2026-12-31"),
+        ("31.12.2026 23:59", "2026-12-31T23:59:00"),
         ("próxima semana", "2027-01-04 Week"),
         ("semana pasada", "2026-12-21 Week"),
         ("mes que viene", "2027-01-01 Month"),
@@ -215,12 +238,19 @@ test "ordinary text has no dates" {
         "feb 30", "2027-02-29", "31 april", "25:00", "17:60", "15 am", "mp3 v5.17:30 1.5.2 10/12/13/14",
         "one to two people came", "from 3 to 5 people", "between 1 and 10", "1/2 cup and 3/4 more", "we march on",
         "the sun sat down", "I may go", "this may help", "it is now deprecated", "the 3rd option", "at 0, at 24 frames",
-        "at 3 seconds", "a@5 b", "set in 2D", "in 5000000 years", "in 999999999999999999999 days", "good morning", "100%",
+        "at 3 seconds", "a@5 b", "set in 2D", "in 5000000 years", "in 999999999999999999999 days", "good morning", "100%", "192.168.1.100", "555-12-3456", "1.2.2027.4", "8.1.0932", "first of all", "twenty five people",
     ] { std.test.assert_eq(text, read(text, .{}), "") }
     for text in [
         "el mar está bravo", "la mañana es larga", "llega tarde", "de 3 a 5", "de 2020 a 2022", "hace mucho", "una hora",
         "30 de febrero", "y media", "el 5 de cada mes", "fin de la historia",
     ] { std.test.assert_eq(text, read(text, .{ lang: .Es }), "") }
+}
+
+test "a day without its month" {
+    assert read("nos vemos el 15 a las 3 de la tarde", .{ lang: .Es }) == "2027-01-15T15:00:00"
+    assert read("due on the 15th", .{}) == "2027-01-15"
+    assert read("de lunes a viernes de 9 a 18", .{ lang: .Es }) == "2027-01-04 .. 2027-01-08"
+    assert read("friday the 13th", .{ near: .Past }) == "2026-11-13"
 }
 
 test "looking back" {

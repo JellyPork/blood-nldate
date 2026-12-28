@@ -19,6 +19,13 @@ package needs no capabilities and the same input always gives the same output.
 > This package is experimental, and Blood is pre-alpha. Only Blood 0.0.26 is supported. Show people the
 > date you understood before you act on it.
 
+## Install
+
+```sh
+blood pkg add github:JellyPork/blood-nldate@v0.1.0 --path nldate
+blood pkg lock
+```
+
 ## Use
 
 ```blood
@@ -44,7 +51,7 @@ Options:
 |---|---|
 | `lang` | `.En` (default) or `.Es` |
 | `near` | `.Future` (default) or `.Past`: where to look for "friday" or "march 3" |
-| `order` | `.MonthDay` or `.DayMonth` for `3/4/2027`. By default it follows the language |
+| `order` | `.MonthDay` or `.DayMonth` for `3/4/2027`. By default it follows the language. `3.4.2027` always has the day first |
 
 The example program reads text from its arguments or standard input:
 
@@ -66,7 +73,9 @@ blood build nldate_cli.main -o nldate-cli
 - "Sat", "sun", "may" and "3/4" also mean other things, so they need a word like "on" before them or a
   time after them.
 
-It doesn't read repeated dates ("every monday"), holidays, time zones by name or city, or a mix of both
+- "Monday to friday from 9 to 5" gives the days without the hours, because the hours belong to each day.
+
+It doesn't read repeated dates ("every monday"), holidays by name, time zones by name or city, or a mix of both
 languages in one text.
 
 ## Tests
@@ -78,6 +87,6 @@ chrono-node answers a week or a year from now. The generator only covers forms t
 to support.
 
 I found no equally good reference for Spanish. Its tests are a list of phrases whose answers Claude
-Code worked out, and no Spanish speaker has reviewed them yet. Please report the ones it gets wrong.
+Code worked out, and I have only reviewed the main rules. Please report the ones it gets wrong.
 
 Claude Code wrote this package, with my direction. The code has an [MIT license](LICENSE).
