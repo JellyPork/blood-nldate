@@ -1,0 +1,54 @@
+namespace nldate
+
+/// The day number of a date in years 1 to 9999, or `None` if there is no such day.
+priv fn day_of(year: i64, month: i64, day: i64) -> Option<i64> {
+    if year < 1 || year > 9999 || month < 1 || month > 12 || day < 1 || day > days_in(year, month) { return .None }
+    let m = std.time.Month.check(month.to_u8())?
+    let d = std.time.Day.check(day.to_u8())?
+    .Some(std.time.days_from_civil(std.time.Date { year: year.to_i32(), month: m, day: d }))
+}
+
+priv fn days_in(year: i64, month: i64) -> i64 {
+    if month == 2 { return if year % 4 == 0 && (year % 100 != 0 || year % 400 == 0) { 29 } else { 28 } }
+    if month == 4 || month == 6 || month == 9 || month == 11 { 30 } else { 31 }
+}
+
+/// Year, month and day of a day number.
+priv fn ymd(day: i64) -> (i64, i64, i64) {
+    let d = std.time.civil_from_days(std.num.clamp(day, -800_000, 3_000_000))
+    (d.year.to_i64(), d.month.to_i64(), d.day.to_i64())
+}
+
+/// Whether a day number falls in years 1 to 9999.
+priv fn in_range(day: i64) -> bool { day >= -719_162 && day <= 2_932_896 }
+
+/// 0 for Monday to 6 for Sunday. 1970-01-01 was a Thursday.
+priv fn weekday(day: i64) -> i64 { (day + 3 + 7_000_000) % 7 }
+
+/// `s` seconds as whole days and the seconds left, for negative `s` too.
+priv fn split_day(s: i64) -> (i64, i64) {
+    let r = (s % DAY + DAY) % DAY
+    ((s - r) / DAY, r)
+}
+
+priv fn monday(day: i64) -> i64 { day - weekday(day) }
+
+/// The same day `n` months later. A day that the month lacks becomes its last day.
+priv fn add_months(day: i64, n: i64) -> Option<i64> {
+    let (y, m, d) = ymd(day)
+    let t = y * 12 + m - 1 + n
+    if t < 12 { return .None }
+    let year = t / 12
+    let month = t % 12 + 1
+    day_of(year, month, std.num.min(d, days_in(year, month)))
+}
+
+priv fn month_start(day: i64, n: i64) -> Option<i64> {
+    let (_, _, d) = ymd(day)
+    add_months(day - d + 1, n)
+}
+
+priv fn year_start(day: i64, n: i64) -> Option<i64> {
+    let (y, _, _) = ymd(day)
+    day_of(y + n, 1, 1)
+}

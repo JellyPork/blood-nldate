@@ -1,0 +1,1011 @@
+namespace nldate
+
+/// Every date in `text`, from left to right and without overlaps.
+pub fn find_all(text: str, now: std.time.DateTime, options: Options) -> Vec<Match> {
+    let p = Parser.new(text, now, options)
+    let out: Vec<Match> = []
+    let i: u64 = 0
+    while i < p.toks.len() {
+        if p.starts_at(i) && p.range(i) is .Some(r) {
+            out.push(Match { start: p.toks[i].start, end: p.toks[r.next - 1].end, from: r.from, to: r.to })
+            i = r.next
+        } else {
+            i = i + 1
+        }
+    }
+    out
+}
+
+/// The first date in `text`.
+pub fn find(text: str, now: std.time.DateTime, options: Options) -> Option<Match> {
+    let p = Parser.new(text, now, options)
+    for i in 0..p.toks.len() {
+        if p.starts_at(i) && p.range(i) is .Some(r) {
+            return .Some(Match { start: p.toks[i].start, end: p.toks[r.next - 1].end, from: r.from, to: r.to })
+        }
+    }
+    .None
+}
+
+priv struct Parser {
+    toks: Vec<Tok>
+    lang: Lang
+    near: Near
+    order: Order
+    today: i64
+    /// Seconds since midnight.
+    secs: i64
+    /// Where to look from for a date without a year or week: today, or the start of a range.
+    floor: i64
+}
+
+priv fn Parser.new(text: str, now: std.time.DateTime, o: Options) -> Parser {
+    let today = std.time.days_from_civil(now.date)
+    let order = match o.order { .Some(x) => x, .None => if o.lang is .Es { Order.DayMonth } else { Order.MonthDay } }
+    let secs = now.time.hour.to_i64() * 3600 + now.time.minute.to_i64() * 60 + now.time.second.to_i64()
+    Parser { toks: tokens(text, o.lang), lang: o.lang, near: o.near, order, today, secs, floor: today }
+}
+
+@inline
+priv fn Parser.w(p: Parser, i: u64) -> W { if i < p.toks.len() { p.toks[i].w } else { .End } }
+
+/// Whether token `i` touches the one before it.
+@inline
+priv fn Parser.glued(p: Parser, i: u64) -> bool { i < p.toks.len() && p.toks[i].glued }
+
+@inline
+priv fn Parser.before(p: Parser, i: u64) -> W { if i == 0 { .End } else { p.w(i - 1) } }
+
+@inline
+priv fn Parser.punct(p: Parser, i: u64, b: u8) -> bool { p.w(i) is .Punct { b: c } && c == b }
+
+priv fn Parser.skip_dot(p: Parser, i: u64, weak: bool) -> u64 {
+    if weak && p.punct(i, 46) && p.glued(i) { i + 1 } else { i }
+}
+
+priv fn Parser.is_punct(p: Parser, i: u64) -> bool { p.w(i) is .Punct { .. } }
+
+/// False inside a longer word or number, such as "mp3", "1.5.2" or "v17:30".
+priv fn Parser.starts_at(p: Parser, i: u64) -> bool {
+    if i == 0 || !p.glued(i) { return true }
+    if !p.is_punct(i - 1) { return false }
+    if !(p.w(i) is .Num { .. }) { return true }
+    let joins = p.punct(i - 1, 46) || p.punct(i - 1, 47) || p.punct(i - 1, 58) || p.punct(i - 1, 45) || p.punct(i - 1, 44)
+    !(joins && i >= 2 && p.glued(i - 1) && !p.is_punct(i - 2))
+}
+
+priv fn Parser.ends_at(p: Parser, i: u64) -> bool {
+    if !p.glued(i) { return true }
+    if !p.is_punct(i) { return p.is_punct(i - 1) }
+    if !(p.glued(i + 1) && p.w(i + 1) is .Num { .. }) { return !(p.punct(i, 37)) }
+    !(p.punct(i, 46) || p.punct(i, 47) || p.punct(i, 58) || p.punct(i, 45) || p.punct(i, 44))
+}
+
+/// Whether the words around `i..next` make an unclear form such as "sat" or "3/4" a date: a word
+/// like "on" before it, a time after it, or nothing else in the text.
+priv fn Parser.trusts(p: Parser, i: u64, next: u64) -> bool {
+    if i == 0 && next >= p.toks.len() { return true }
+    match p.before(i) {
+        .On | .Until | .From | .Between | .Next | .Last | .This | .Before | .After => { return true }
+        .By => { return p.w(i) is .Num { .. } }
+        .In => { return true }
+        .The if p.lang is .Es && p.w(i) is .Num { .. } => { return true }
+        _ => {}
+    }
+    p.w(i) is .Weekday { .. } && p.clock(next, .None) is .Some(_)
+}
+
+/// Whether token `i` makes the number before it a time.
+priv fn Parser.clock_follows(p: Parser, i: u64) -> bool {
+    p.w(i) == .Am || p.w(i) == .Pm || (p.punct(i, 58) && p.glued(i)) || !(p.half12(i).0 is .Neither)
+}
+
+/// Whether token `i` separates the two ends of a range that `open` started.
+priv fn Parser.joins(p: Parser, i: u64, open: W) -> bool {
+    p.punct(i, 45) || p.w(i) == .To || p.w(i) == .Until || (p.w(i) == .And && open_between(p, open))
+}
+
+priv fn open_between(p: Parser, open: W) -> bool { open == .Between || (p.lang is .Es && open == .The) }
+
+/// A point in time while its parts are being put together.
+priv struct Point { from: When, to: Option<When>, has_time: bool, dated: bool, next: u64 }
+
+priv struct Found { from: When, to: Option<When>, next: u64 }
+
+priv fn when(day: i64, secs: Option<i64>, grain: Grain, offset: Option<i32>) -> Option<When> {
+    let d = day
+    let time: Option<std.time.TimeOfDay> = .None
+    if secs is .Some(s) {
+        let (days, t) = split_day(s)
+        d = d + days
+        time = .Some(std.time.TimeOfDay {
+            hour: std.time.Hour((t / 3600).to_u8()),
+            minute: std.time.Minute((t / 60 % 60).to_u8()),
+            second: std.time.Second((t % 60).to_u8()),
+            nano: 0,
+        })
+    }
+    if !in_range(d) { return .None }
+    .Some(When { date: std.time.civil_from_days(d), time, grain, offset })
+}
+
+/// Seconds since 1970 of `x`, reading a missing time as midnight.
+priv fn stamp(x: When) -> i64 {
+    let s: i64 = 0
+    if x.time is .Some(t) { s = t.hour.to_i64() * 3600 + t.minute.to_i64() * 60 + t.second.to_i64() }
+    std.time.days_from_civil(x.date) * DAY + s
+}
+
+/// A point, or two joined as in "monday 9am to 11am" and "from friday to sunday".
+priv fn Parser.range(mut p: Parser, i: u64) -> Option<Found> {
+    let a = p.point(i)?
+    if !p.ends_at(a.next) { return .None }
+    let one = Found { from: a.from, to: a.to, next: a.next }
+    if a.to is .Some(_) || !p.joins(a.next, p.before(i)) { return .Some(one) }
+    let j = a.next + 1
+    if p.lang is .Es && p.w(j) == .The && !(p.w(j + 1) is .Num { .. }) { j = j + 1 }
+    let start = std.time.days_from_civil(a.from.date)
+    // The end of the range is the first one after its start.
+    let (floor, near) = (p.floor, p.near)
+    p.floor = start
+    p.near = .Future
+    let second = p.point(j)
+    p.floor = floor
+    p.near = near
+    let .Some(b) = second else { return .Some(one) }
+    if b.to is .Some(_) || !p.ends_at(b.next) { return .Some(one) }
+    let end = b.from
+    if !b.dated {
+        if !a.has_time { return .Some(one) }
+        end.date = a.from.date
+        if stamp(end) <= stamp(a.from) {
+            let .Some(later) = when(start + 1, .None, .Day, .None) else { return .Some(one) }
+            end.date = later.date
+        }
+    }
+    if stamp(end) < stamp(a.from) { return .Some(one) }
+    .Some(Found { from: a.from, to: .Some(end), next: b.next })
+}
+
+priv fn Parser.point(p: Parser, i: u64) -> Option<Point> {
+    if p.elapsed(i) is .Some(x) { return .Some(x) }
+    if p.date(i) is .Some(d) { return p.on_date(d) }
+    if p.tonight(i) is .Some(x) { return .Some(x) }
+    let .Some(c) = p.clock(i, .None) else { return p.part_alone(i) }
+    // "5pm tomorrow", "at 3 on friday", "a las 3 del viernes".
+    let j = c.next
+    if p.w(j) == .On || p.punct(j, 44) || (p.lang is .Es && p.w(j) == .Of) { j = j + 1 }
+    if p.lang is .Es && p.w(j) == .The { j = j + 1 }
+    if p.date(j) is .Some(d) && d.to is .None && is_day(d.grain) { return p.join(d, c, d.next) }
+    if p.lang is .En && p.w(c.next) == .Tonight { return p.at(p.today, Clock { at: evening(c.at), ..c }, c.next + 1, true) }
+    // A time alone is the next one, or the last one.
+    let day = p.today
+    if c.to is .None || p.near is .Past {
+        if p.near is .Future && c.at + c.day * DAY < p.secs { day = day + 1 }
+        if p.near is .Past && c.at + c.day * DAY > p.secs { day = day - 1 }
+    } else if c.at < p.secs { day = day + 1 }
+    p.at(day, c, c.next, false)
+}
+
+priv fn is_day(g: Grain) -> bool { g == .Day }
+
+priv fn evening(at: i64) -> i64 { if at < 12 * 3600 && at >= 5 * 3600 { at + 12 * 3600 } else { at } }
+
+/// The point of clock time `c` on `day`.
+priv fn Parser.at(p: Parser, day: i64, c: Clock, next: u64, dated: bool) -> Option<Point> {
+    let grain: Grain = if c.guess { .DayPart } else { .Time }
+    let from = when(day + c.day, .Some(c.at), grain, c.offset)?
+    let to: Option<When> = .None
+    if c.to is .Some(e) { to = .Some(when(day + c.day, .Some(e), .Time, c.offset)?) }
+    .Some(Point { from, to, has_time: true, dated, next })
+}
+
+/// A date with a time on it. "Friday at 9", said on a friday at 10, is a week away.
+priv fn Parser.join(p: Parser, d: Dated, c: Clock, next: u64) -> Option<Point> {
+    let day = d.day
+    if day == p.today && d.cycle == .Weekly {
+        if p.near is .Future && c.at < p.secs { day = day + 7 }
+        if p.near is .Past && c.at > p.secs { day = day - 7 }
+    }
+    p.at(day, c, next, true)
+}
+
+/// A date, with the time or part of the day that follows it.
+priv fn Parser.on_date(p: Parser, d: Dated) -> Option<Point> {
+    let from = when(d.day, .None, d.grain, .None)?
+    let to: Option<When> = .None
+    if d.to is .Some(e) { to = .Some(when(e, .None, d.grain, .None)?) }
+    let plain = Point { from, to, has_time: false, dated: true, next: d.next }
+    if d.to is .Some(_) || !is_day(d.grain) { return .Some(plain) }
+    let j = d.next
+    // ISO 8601: "2027-03-04T10:20:30+02:00".
+    if p.w(j) == .T && p.glued(j) && p.glued(j + 1) && p.hms(j + 1) is .Some(t) && t.colon {
+        let (at, day) = resolve(t, .Neither, .None)?
+        let (offset, next) = p.offset(t.next)
+        return p.at(d.day, Clock { at, day, to: .None, guess: false, offset, next }, next, true)
+    }
+    if p.punct(j, 44) { j = j + 1 }
+    if p.part(j, true) is .Some((q, k)) {
+        // "tomorrow morning at 9", "tomorrow evening 8:30".
+        let m = if p.punct(k, 44) { k + 1 } else { k }
+        if p.clock(m, .Some(q)) is .Some(c) { return p.join(d, c, c.next) }
+        return p.join(d, part_clock(q, k), k)
+    }
+    // "friday from 9 to 5", "lunes de 9 a 14".
+    if (p.w(j) == .From || p.w(j) == .Between || (p.lang is .Es && p.w(j) == .Of)) && p.clock_after(j + 1, .None, true) is .Some(c) && c.to is .Some(_) {
+        return p.join(d, c, c.next)
+    }
+    if p.clock(j, .None) is .Some(c) {
+        // "Friday at midnight" is the start of that day in ISO terms, but people mean its end.
+        if !(p.w(j) is .Num { .. } && j == d.next && p.glued(j)) { return p.join(d, c, c.next) }
+    }
+    .Some(plain)
+}
+
+/// "+02:00", "-0500" or "Z" after an ISO 8601 time.
+priv fn Parser.offset(p: Parser, i: u64) -> (Option<i32>, u64) {
+    if p.w(i) == .Z && p.glued(i) { return (Option.Some(0i32), i + 1) }
+    let plus = p.punct(i, 43)
+    if !(plus || p.punct(i, 45)) || !p.glued(i) || !p.glued(i + 1) { return (.None, i) }
+    let .Num { n, len } = p.w(i + 1) else { return (.None, i) }
+    let minutes: u64 = 0
+    let next = i + 2
+    if len == 4 { minutes = n / 100 * 60 + n % 100 }
+    else if len == 2 && p.punct(i + 2, 58) && p.glued(i + 2) && p.glued(i + 3) && p.two_digits(i + 3) is .Some(m) {
+        minutes = n * 60 + m.to_u64()
+        next = i + 4
+    } else if len == 2 { minutes = n * 60 } else { return (.None, i) }
+    if minutes > 18 * 60 { return (.None, i) }
+    let v = minutes.to_i32()
+    (Option.Some(if plus { v } else { -v }), next)
+}
+
+/// "tonight", "last night", "this morning", "esta noche", "anoche", with a time if one follows.
+priv fn Parser.tonight(p: Parser, i: u64) -> Option<Point> {
+    let day = p.today
+    let q = Part.Night
+    let j = i + 1
+    let es = p.lang is .Es
+    match p.w(i) {
+        .Tonight => {}
+        .LastNight => { day = day - 1 }
+        .Last => {
+            if p.w(i + 1) != (W.Part { p: .Night }) || es { return .None }
+            day = day - 1
+            j = i + 2
+        }
+        .This => {
+            match p.w(i + 1) {
+                .Part { p: x } => { q = x }
+                .Tomorrow if es => { q = .Morning }
+                _ => { return .None }
+            }
+            j = i + 2
+        }
+        _ => { return .None }
+    }
+    if p.clock(j, .Some(q)) is .Some(c) { return p.at(day, c, c.next, true) }
+    p.at(day, part_clock(q, j), j, true)
+}
+
+/// "in the evening" with no date.
+priv fn Parser.part_alone(p: Parser, i: u64) -> Option<Point> {
+    let (q, j) = p.part(i, false)?
+    let c = part_clock(q, j)
+    let day = p.today
+    if p.near is .Future && c.at < p.secs { day = day + 1 }
+    if p.near is .Past && c.at > p.secs { day = day - 1 }
+    p.at(day, c, j, false)
+}
+
+/// Lengths of time from now or from a date: "in 2 hours", "3 days ago", "2 weeks after friday".
+priv fn Parser.elapsed(p: Parser, i: u64) -> Option<Point> {
+    let es = p.lang is .Es
+    match p.w(i) {
+        // Only alone: "is now deprecated" isn't a date.
+        .Now if p.toks.len() == 1 => { return p.at(p.today, Clock { at: p.secs, day: 0, to: .None, guess: false, offset: .None, next: i + 1 }, i + 1, true) }
+        .In => {
+            let j = if es && p.w(i + 1) == .Of { i + 2 } else { i + 1 }
+            let s = p.span(j)?
+            return p.shift(p.today, .Some(p.secs), s, 1, s.next)
+        }
+        .Ago if es => {
+            let s = p.span(i + 1)?
+            return p.shift(p.today, .Some(p.secs), s, -1, s.next)
+        }
+        _ => {}
+    }
+    let .Some(s) = p.span(i) else { return .None }
+    let w = p.w(s.next)
+    if !es {
+        if w == .Ago { return p.shift(p.today, .Some(p.secs), s, -1, s.next + 1) }
+        if w == .Later || (w == .From && p.w(s.next + 1) == .Now) {
+            return p.shift(p.today, .Some(p.secs), s, 1, s.next + (if w == .Later { 1 } else { 2 }))
+        }
+    }
+    let sign: i64 = if w == .After || (w == .From && !es) { 1 } else if w == .Before { -1 } else { return .None }
+    let j = s.next + 1
+    if es { if p.w(j) == .Of { j = j + 1 } else { return .None } }
+    if p.w(j) == .The && p.date(j) is .None { j = j + 1 }
+    let d = p.date(j)?
+    if d.to is .Some(_) || !is_day(d.grain) { return .None }
+    let from = p.on_date(d)?
+    let secs: Option<i64> = .None
+    if from.has_time { secs = .Some(split_day(stamp(from.from)).1) }
+    p.shift(std.time.days_from_civil(from.from.date), secs, s, sign, from.next)
+}
+
+/// `day` and `secs` moved by `s`. Whole days leave the time open, unless the text gives one.
+priv fn Parser.shift(p: Parser, day: i64, secs: Option<i64>, s: Span, sign: i64, next: u64) -> Option<Point> {
+    let d = add_months(day, s.months * sign)? + s.days * sign
+    if s.fine {
+        if !in_range(d) { return .None }
+        let from = when(d, .Some((secs ?? 0) + s.secs * sign), .Time, .None)?
+        return .Some(Point { from, to: .None, has_time: true, dated: true, next })
+    }
+    if !in_range(d) { return .None }
+    // A date with its own time keeps it: "2 days after friday at 5pm".
+    if day != p.today && secs is .Some(t) {
+        return .Some(Point { from: when(d, .Some(t), .Time, .None)?, to: .None, has_time: true, dated: true, next })
+    }
+    p.on_date(Dated { day: d, to: .None, grain: .Day, cycle: .Fixed, next })
+}
+
+/// How a date repeats, for text that didn't say which one it meant.
+@derive(Copy, Eq)
+priv enum Cycle { Fixed, Weekly, Yearly }
+
+/// A date or period. `to` is the last day of a range such as "march 3-5".
+@derive(Copy)
+priv struct Dated { day: i64, to: Option<i64>, grain: Grain, cycle: Cycle, next: u64 }
+
+priv fn fixed(day: i64, grain: Grain, next: u64) -> Option<Dated> {
+    if in_range(day) { .Some(Dated { day, to: .None, grain, cycle: .Fixed, next }) } else { .None }
+}
+
+priv fn Parser.date(p: Parser, i: u64) -> Option<Dated> {
+    if p.lang is .Es { if p.spanish_date(i) is .Some(d) { return .Some(d) } }
+    else if p.english_date(i) is .Some(d) { return .Some(d) }
+    if p.boundary(i) is .Some(d) { return .Some(d) }
+    if p.w(i) is .Weekday { n, weak } {
+        let j = p.skip_dot(i + 1, weak)
+        let k = if p.punct(j, 44) { j + 1 } else { j }
+        if p.lang is .Es && p.w(k) == .The { k = k + 1 }
+        // "Friday, March 5": the date decides.
+        if p.explicit(k) is .Some(d) { return .Some(d) }
+        if weak && !p.trusts(i, i + 1) { return .None }
+        return .Some(Dated { day: p.cyclic_weekday(n), to: .None, grain: .Day, cycle: .Weekly, next: i + 1 })
+    }
+    p.explicit(i)
+}
+
+/// The nearest such weekday in the direction of `near`, today included.
+priv fn Parser.cyclic_weekday(p: Parser, n: i64) -> i64 {
+    match p.near {
+        .Future => p.floor + (n - weekday(p.floor) + 7) % 7
+        .Past => p.floor - (weekday(p.floor) - n + 7) % 7
+    }
+}
+
+priv fn Parser.english_date(p: Parser, i: u64) -> Option<Dated> {
+    let t = p.today
+    match p.w(i) {
+        .Today => fixed(t, .Day, i + 1)
+        .Tomorrow => fixed(t + 1, .Day, i + 1)
+        .Yesterday => fixed(t - 1, .Day, i + 1)
+        .The => if p.w(i + 1) == (W.Unit { u: .Day }) { p.day_beyond(i + 1) } else { .None }
+        .Unit { u } if u == .Day => p.day_beyond(i)
+        .Next => p.relative(i + 1, 1, i + 2)
+        .Last => p.relative(i + 1, -1, i + 2)
+        .This => p.relative(i + 1, 0, i + 2)
+        _ => .None
+    }
+}
+
+/// "day after tomorrow", "day before yesterday".
+priv fn Parser.day_beyond(p: Parser, i: u64) -> Option<Dated> {
+    if p.w(i + 1) == .After && p.w(i + 2) == .Tomorrow { return fixed(p.today + 2, .Day, i + 3) }
+    if p.w(i + 1) == .Before && p.w(i + 2) == .Yesterday { return fixed(p.today - 2, .Day, i + 3) }
+    .None
+}
+
+priv fn Parser.spanish_date(p: Parser, i: u64) -> Option<Dated> {
+    let t = p.today
+    match p.w(i) {
+        .Today => { return fixed(t, .Day, i + 1) }
+        .Tomorrow => {
+            // "la mañana", "esta mañana" and "de la mañana" are the morning.
+            let b = p.before(i)
+            if b == .The || b == .This || b == (W.Unit { u: .Day }) { return .None }
+            return fixed(t + 1, .Day, i + 1)
+        }
+        .Yesterday => { return fixed(t - 1, .Day, i + 1) }
+        .BeforeYesterday => { return fixed(t - 2, .Day, i + 1) }
+        .Before => if p.w(i + 1) == .Of && p.w(i + 2) == .Yesterday { return fixed(t - 2, .Day, i + 3) }
+        .Last => {
+            if p.w(i + 1) == .Tomorrow { return fixed(t + 2, .Day, i + 2) }
+            return p.relative(i + 1, -1, i + 2)
+        }
+        .Next => { return p.relative(i + 1, 1, i + 2) }
+        .This => {
+            // "este viernes que viene", "este fin de semana".
+            let e = p.spanish_period(i + 1)
+            if p.w(e) == .Que && p.w(e + 1) == .Coming { return p.relative(i + 1, 1, e + 2) }
+            if p.w(e) == .Last { return p.relative(i + 1, -1, e + 1) }
+            return p.relative(i + 1, 0, e)
+        }
+        .Weekday { .. } | .Unit { .. } | .Month { .. } | .Finish => {
+            let e = p.spanish_period(i)
+            if p.w(e) == .Que && p.w(e + 1) == .Coming { return p.relative(i, 1, e + 2) }
+            if p.w(e) == .Next { return p.relative(i, 1, e + 1) }
+            if p.w(e) == .Last && p.w(e + 1) != .Tomorrow { return p.relative(i, -1, e + 1) }
+        }
+        _ => {}
+    }
+    .None
+}
+
+/// The end of the period named at `i`; "fin de semana" takes three words.
+priv fn Parser.spanish_period(p: Parser, i: u64) -> u64 { if p.is_weekend(i) { i + 3 } else { i + 1 } }
+
+priv fn Parser.is_weekend(p: Parser, i: u64) -> bool {
+    p.lang is .Es && p.w(i) == .Finish && p.w(i + 1) == .Of && p.w(i + 2) == (W.Unit { u: .Week })
+}
+
+/// The period named at `i`, moved by `step`: "next week", "last friday", "mes pasado".
+priv fn Parser.relative(p: Parser, i: u64, step: i64, next: u64) -> Option<Dated> {
+    let t = p.today
+    if p.is_weekend(i) { return p.weekend(step, std.num.max(next, i + 3)) }
+    match p.w(i) {
+        .Unit { u } => match u {
+            .Day => .None
+            .Week => fixed(monday(t) + step * 7, .Week, next)
+            .Weekend => p.weekend(step, next)
+            .Month => fixed(month_start(t, step)?, .Month, next)
+            .Year => fixed(year_start(t, step)?, .Year, next)
+            .Second | .Minute | .Hour => .None
+        }
+        .Weekday { n, .. } => {
+            let up = t + (n - weekday(t) + 7) % 7
+            let day = if step == 0 { up }
+                else if step < 0 { t - ((weekday(t) - n + 6) % 7 + 1) }
+                // "Next friday" is the one of next week; "el próximo viernes" is the first to come.
+                else if p.lang is .En { monday(t) + 7 + n }
+                else if up == t { t + 7 } else { up }
+            fixed(day, .Day, next)
+        }
+        .Month { n, .. } => {
+            let (y, m, _) = ymd(t)
+            // "This may help" isn't about a month.
+            if n == 5 && step == 0 && p.lang is .En && !(p.w(next) == .End || p.is_punct(next)) { return .None }
+            let k = n.to_i64()
+            let year = if step > 0 { if k > m { y } else { y + 1 } } else if step < 0 { if k < m { y } else { y - 1 } } else { y }
+            fixed(day_of(year, k, 1)?, .Month, next)
+        }
+        _ => .None
+    }
+}
+
+/// Saturday and Sunday. On a Sunday, "this weekend" began yesterday.
+priv fn Parser.weekend(p: Parser, step: i64, next: u64) -> Option<Dated> {
+    let sat = monday(p.today) + 5 + step * 7
+    if !in_range(sat + 1) || !in_range(sat) { return .None }
+    .Some(Dated { day: sat, to: .Some(sat + 1), grain: .Day, cycle: .Fixed, next })
+}
+
+/// "end of the month", "end of next year", "fin de mes", "principios de marzo": a first or last day.
+priv fn Parser.boundary(p: Parser, i: u64) -> Option<Dated> {
+    let last = p.w(i) == .Finish
+    if !last && p.w(i) != .Start { return .None }
+    if p.w(i + 1) != .Of { return .None }
+    let j = if p.w(i + 2) == .The { i + 3 } else { i + 2 }
+    let d: Option<Dated> = .None
+    match p.w(j) {
+        .Unit { u } if u == .Week || u == .Month || u == .Year => {
+            if p.lang is .Es { d = p.spanish_date(j) }
+            if d is .None { d = p.relative(j, 0, j + 1) }
+        }
+        .Next | .Last | .This => { d = if p.lang is .Es { p.spanish_date(j) } else { p.english_date(j) } }
+        .Month { .. } => { d = p.month_day(j, true) }
+        _ => {}
+    }
+    let .Some(x) = d else { return .None }
+    let day = match x.grain {
+        .Week => if last { x.day + 6 } else { x.day }
+        .Month => if last { month_start(x.day, 1)? - 1 } else { x.day }
+        .Year => if last { year_start(x.day, 1)? - 1 } else { x.day }
+        .Day | .DayPart | .Time => { return .None }
+    }
+    fixed(day, .Day, x.next)
+}
+
+/// A date with a day or month in it: ISO 8601, slashes, or a month name.
+priv fn Parser.explicit(p: Parser, i: u64) -> Option<Dated> {
+    match p.w(i) {
+        .Num { n, len } => {
+            if len == 4 { return p.iso(i, n.to_i64()) }
+            if len > 2 { return .None }
+            if p.punct(i + 1, 47) && p.glued(i + 1) && p.glued(i + 2) { return p.slashed(i) }
+            p.day_month(i, n.to_i64())
+        }
+        .First if p.lang is .Es => p.day_month(i, 1)
+        .Month { .. } => p.month_day(i, false)
+        .Unit { u } if u == .Day && p.lang is .Es => {
+            // "el día 15".
+            if !(p.w(i + 1) is .Num { .. }) { return .None }
+            let .Num { n, .. } = p.w(i + 1) else { return .None }
+            if p.day_month(i + 1, n.to_i64()) is .Some(d) { return .Some(d) }
+            p.day_only(n.to_i64(), i + 2)
+        }
+        _ => .None
+    }
+}
+
+/// "2027-03-04" and "2027/3/4".
+priv fn Parser.iso(p: Parser, i: u64, year: i64) -> Option<Dated> {
+    let sep: u8 = if p.punct(i + 1, 47) { 47 } else { 45 }
+    if !(p.punct(i + 1, sep) && p.glued(i + 1) && p.glued(i + 2) && p.punct(i + 3, sep) && p.glued(i + 3) && p.glued(i + 4)) { return .None }
+    let .Num { n: m, len: a } = p.w(i + 2) else { return .None }
+    let .Num { n: d, len: b } = p.w(i + 4) else { return .None }
+    if a > 2 || b > 2 { return .None }
+    fixed(day_of(year, m.to_i64(), d.to_i64())?, .Day, i + 5)
+}
+
+/// "3/4/2027", "3/4/27", and "3/4" after a word like "on".
+priv fn Parser.slashed(p: Parser, i: u64) -> Option<Dated> {
+    let .Num { n: a, .. } = p.w(i) else { return .None }
+    let .Num { n: b, len } = p.w(i + 2) else { return .None }
+    if len > 2 { return .None }
+    let day_first = match p.order { .DayMonth => true, .MonthDay => false }
+    let (m, d) = if day_first { (b.to_i64(), a.to_i64()) } else { (a.to_i64(), b.to_i64()) }
+    if m > 12 && d <= 12 { let t = m; m = d; d = t }
+    if p.punct(i + 3, 47) && p.glued(i + 3) && p.glued(i + 4) && p.w(i + 4) is .Num { n: y, len: l } {
+        if l != 2 && l != 4 { return .None }
+        return fixed(day_of(if l == 2 { century(y.to_i64()) } else { y.to_i64() }, m, d)?, .Day, i + 5)
+    }
+    if !p.trusts(i, i + 3) { return .None }
+    p.yearless(m, d, i + 3)
+}
+
+/// "27" is 2027 and "85" is 1985.
+priv fn century(y: i64) -> i64 { if y < 70 { 2000 + y } else { 1900 + y } }
+
+/// A month and day in the nearest year where that date exists.
+priv fn Parser.yearless(p: Parser, m: i64, d: i64, next: u64) -> Option<Dated> {
+    let (y, _, _) = ymd(p.floor)
+    // Eight years always hold a February 29.
+    for k in 0i64..9 {
+        let year = if p.near is .Future { y + k } else { y - k }
+        if day_of(year, m, d) is .Some(day) {
+            if if p.near is .Future { day >= p.floor } else { day <= p.floor } {
+                return .Some(Dated { day, to: .None, grain: .Day, cycle: .Yearly, next })
+            }
+        }
+    }
+    .None
+}
+
+/// A day of this month, or of the nearest month that has it: "on the 15th".
+priv fn Parser.day_only(p: Parser, d: i64, next: u64) -> Option<Dated> {
+    if d < 1 || d > 31 { return .None }
+    for k in 0i64..3 {
+        let first = month_start(p.floor, if p.near is .Future { k } else { -k })?
+        let (y, m, _) = ymd(first)
+        if day_of(y, m, d) is .Some(day) {
+            if if p.near is .Future { day >= p.floor } else { day <= p.floor } { return fixed(day, .Day, next) }
+        }
+    }
+    .None
+}
+
+/// A four-digit year at `i`, perhaps after a comma, "of" or "de".
+priv fn Parser.year(p: Parser, i: u64) -> Option<(i64, u64)> {
+    let j = if p.punct(i, 44) || p.w(i) == .Of { i + 1 } else { i }
+    match p.w(j) {
+        .Num { n, len } if len == 4 && n >= 1000 && !p.punct(j + 1, 58) => .Some((n.to_i64(), j + 1))
+        _ => .None
+    }
+}
+
+/// "march 3", "march 3rd, 2027", "march 3-5", "march 2027". With `sure`, "march" alone.
+priv fn Parser.month_day(p: Parser, i: u64, sure: bool) -> Option<Dated> {
+    let .Month { n, weak } = p.w(i) else { return .None }
+    let m = n.to_i64()
+    let j = p.skip_dot(i + 1, weak)
+    if p.year(j) is .Some((y, next)) { return fixed(day_of(y, m, 1)?, .Month, next) }
+    if p.w(j) == .The { j = j + 1 }
+    if p.w(j) is .Num { n: d, len } && len <= 2 && !p.clock_follows(j + 1) && !(p.lang is .Es && p.w(j) == .End) {
+        let k = if p.w(j + 1) == .Ordinal && p.glued(j + 1) { j + 2 } else { j + 1 }
+        // "march 3 people" stays a date, but "march 10 days" isn't one.
+        if p.w(k) is .Unit { .. } { return .None }
+        let last: Option<i64> = .None
+        if (p.punct(k, 45) || p.w(k) == .To || p.w(k) == .Until) && p.w(k + 1) is .Num { n: e, len: l } && l <= 2 && e > d {
+            let q = if p.w(k + 2) == .Ordinal && p.glued(k + 2) { k + 3 } else { k + 2 }
+            let taken = p.w(q) is .Unit { .. } || p.w(q) is .Month { .. } || p.w(q) == .Of
+            if !p.clock_follows(k + 2) && !taken { last = .Some(e.to_i64()); k = q }
+        }
+        return p.with_year(m, d.to_i64(), last, k)
+    }
+    if !(sure || p.trusts(i, i + 1)) { return .None }
+    if n == 5 && weak && p.lang is .En && !(sure || p.month_word(i)) { return .None }
+    let (y, now, _) = ymd(p.floor)
+    let year = if p.near is .Future { if m < now { y + 1 } else { y } } else if m > now { y - 1 } else { y }
+    .Some(Dated { day: day_of(year, m, 1)?, to: .None, grain: .Month, cycle: .Fixed, next: i + 1 })
+}
+
+/// Whether the word before a bare month asks for one, as in "in may".
+priv fn Parser.month_word(p: Parser, i: u64) -> bool {
+    let b = p.before(i)
+    b == .In || b == .By || b == .Until || b == .From || p.toks.len() == 1
+}
+
+/// "3 march", "3rd of march 2027", "3-5 march", "3 de marzo", "3 y 5 de marzo".
+priv fn Parser.day_month(p: Parser, i: u64, d: i64) -> Option<Dated> {
+    if d < 1 || d > 31 { return .None }
+    let ordinal = p.w(i + 1) == .Ordinal && p.glued(i + 1)
+    let j = if ordinal { i + 2 } else { i + 1 }
+    let last: Option<i64> = .None
+    if p.joins(j, p.before(i)) {
+        let k = if p.w(j + 1) == .The { j + 2 } else { j + 1 }
+        if p.w(k) is .Num { n: e, len } && len <= 2 && e.to_i64() > d {
+            let q = if p.w(k + 1) == .Ordinal && p.glued(k + 1) { k + 2 } else { k + 1 }
+            let r = if p.w(q) == .Of { q + 1 } else { q }
+            if p.w(r) is .Month { .. } { last = .Some(e.to_i64()); j = q }
+        }
+    }
+    if p.w(j) == .Of { j = j + 1 }
+    if p.w(j) is .Month { n, weak } {
+        return p.with_year(n.to_i64(), d, last, p.skip_dot(j + 1, weak))
+    }
+    // "on the 15th" needs both the article and the ordinal, so that "the 3rd option" stays text.
+    if ordinal && p.lang is .En && p.before(i) == .The && i >= 2 {
+        let b = p.before(i - 1)
+        if (b == .On || b == .By || b == .Until || b == .From) && !(p.w(i + 2) is .Unit { .. }) && p.w(i + 2) != .Other {
+            return p.day_only(d, i + 2)
+        }
+    }
+    .None
+}
+
+priv fn Parser.with_year(p: Parser, m: i64, d: i64, last: Option<i64>, i: u64) -> Option<Dated> {
+    let out = if p.year(i) is .Some((y, next)) { fixed(day_of(y, m, d)?, .Day, next)? } else { p.yearless(m, d, i)? }
+    if last is .Some(e) {
+        let (y, _, _) = ymd(out.day)
+        out.to = .Some(day_of(y, m, e)?)
+    }
+    .Some(out)
+}
+
+const DAY: i64 = 86_400
+
+/// A time of day in seconds. `day` is 1 when it belongs to the next day, as in "tonight at 1".
+@derive(Copy)
+priv struct Clock { at: i64, day: i64, to: Option<i64>, guess: bool, offset: Option<i32>, next: u64 }
+
+/// Hour, minute and second as written.
+@derive(Copy)
+priv struct Hms { h: i64, m: i64, s: i64, colon: bool, next: u64 }
+
+@derive(Copy)
+priv enum Half12 { Am, Pm, Neither }
+
+/// "5", "5:30", "17:30:15", "17h", "17h30".
+priv fn Parser.hms(p: Parser, i: u64) -> Option<Hms> {
+    let h: i64 = 0
+    match p.w(i) {
+        .Num { n, len } if len <= 2 && n <= 24 => { h = n.to_i64() }
+        .Count { n } if n <= 12 => { return .Some(Hms { h: n.to_i64(), m: 0, s: 0, colon: false, next: i + 1 }) }
+        // "a la una".
+        .A if p.lang is .Es => { return .Some(Hms { h: 1, m: 0, s: 0, colon: false, next: i + 1 }) }
+        _ => { return .None }
+    }
+    let j = i + 1
+    let colon = false
+    let m: i64 = 0
+    let s: i64 = 0
+    if p.glued(j) && p.w(j) == .H {
+        colon = true
+        j = j + 1
+        if p.glued(j) && p.two_digits(j) is .Some(v) { m = v; j = j + 1 }
+    } else if p.punct(j, 58) && p.glued(j) && p.glued(j + 1) {
+        let .Some(v) = p.two_digits(j + 1) else { return .None }
+        m = v
+        colon = true
+        j = j + 2
+        if p.punct(j, 58) && p.glued(j) && p.glued(j + 1) && p.two_digits(j + 1) is .Some(sec) {
+            s = sec
+            j = j + 2
+            // Fractions of a second are read and dropped.
+            if p.punct(j, 46) && p.glued(j) && p.glued(j + 1) && p.w(j + 1) is .Num { .. } { j = j + 2 }
+        }
+        if p.lang is .Es && p.w(j) == .H { j = j + 1 }
+    }
+    if h == 24 && (m != 0 || s != 0) { return .None }
+    .Some(Hms { h, m, s, colon, next: j })
+}
+
+priv fn Parser.two_digits(p: Parser, i: u64) -> Option<i64> {
+    match p.w(i) { .Num { n, len } if len == 2 && n < 60 => .Some(n.to_i64()), _ => .None }
+}
+
+/// "am", "p.m.", "a. m.".
+priv fn Parser.half12(p: Parser, i: u64) -> (Half12, u64) {
+    let w = p.w(i)
+    if w == .Am { return (Half12.Am, i + 1) }
+    if w == .Pm { return (Half12.Pm, i + 1) }
+    let am = w == .A || (p.lang is .Es && w == .To)
+    if (am || w == .P) && p.punct(i + 1, 46) && p.w(i + 2) == .M {
+        let j = if p.punct(i + 3, 46) && p.glued(i + 3) { i + 4 } else { i + 3 }
+        return (if am { Half12.Am } else { Half12.Pm }, j)
+    }
+    (Half12.Neither, i)
+}
+
+/// "in the morning", "at night", "de la tarde", "por la noche". With `loose`, just "morning" too.
+priv fn Parser.part(p: Parser, i: u64, loose: bool) -> Option<(Part, u64)> {
+    let w = p.w(i)
+    if p.lang is .Es {
+        if (w == .Of || w == .By || w == .In || w == .To) && p.w(i + 1) == .The {
+            if p.w(i + 2) == .Tomorrow { return .Some((Part.Morning, i + 3)) }
+            if p.w(i + 2) is .Part { p: q } { return .Some((q, i + 3)) }
+        }
+        if loose && w is .Part { p: q } { return .Some((q, i + 1)) }
+        return .None
+    }
+    if w == .In && p.w(i + 1) == .The && p.w(i + 2) is .Part { p: q } { return .Some((q, i + 3)) }
+    if w == .At && p.w(i + 1) == (W.Part { p: .Night }) { return .Some((Part.Night, i + 2)) }
+    if loose && w is .Part { p: q } { return .Some((q, i + 1)) }
+    .None
+}
+
+/// The time to assume for a part of the day. These are the hours chrono-node uses.
+priv fn part_clock(q: Part, next: u64) -> Clock {
+    let h: i64 = match q { .Dawn => 3, .Morning => 6, .Afternoon => 15, .Evening => 20, .Night => 22 }
+    Clock { at: h * 3600, day: 0, to: .None, guess: true, offset: .None, next }
+}
+
+/// Seconds and day for a written hour, or `None` for one that can't exist, such as "15 am".
+priv fn resolve(t: Hms, half: Half12, q: Option<Part>) -> Option<(i64, i64)> {
+    let h = t.h
+    let day: i64 = 0
+    match half {
+        .Am => { if h < 1 || h > 12 { return .None }; h = h % 12 }
+        .Pm => { if h < 1 || h > 23 { return .None }; if h < 12 { h = h + 12 } }
+        .Neither => {
+            if q is .Some(part) {
+                match part {
+                    .Dawn => { if h == 12 { h = 0 } }
+                    .Morning => {}
+                    .Afternoon | .Evening => { if h < 12 { h = h + 12 } }
+                    .Night => {
+                        if h >= 5 && h < 12 { h = h + 12 } else if h == 12 { h = 0; day = 1 } else if h < 5 { day = 1 }
+                    }
+                }
+            }
+        }
+    }
+    if h == 24 { h = 0; day = day + 1 }
+    .Some((h * 3600 + t.m * 60 + t.s, day))
+}
+
+/// A time of day. A bare hour such as "5" counts only after "at", "a las" or the like, or when
+/// `hint` says how to read it.
+priv fn Parser.clock(p: Parser, i: u64, hint: Option<Part>) -> Option<Clock> { p.clock_after(i, hint, false) }
+
+/// [[Parser.clock]], where `dated` says that a date came before, so "from 9 to 5" must be hours.
+priv fn Parser.clock_after(p: Parser, i: u64, hint: Option<Part>, dated: bool) -> Option<Clock> {
+    let j = i
+    let sure = false
+    let es = p.lang is .Es
+    if es {
+        if p.w(j) == .To && p.w(j + 1) == .The { j = j + 2; sure = true }
+        else if p.w(j) == .The { j = j + 1 }
+        else if p.w(j) == .To { j = j + 1 }
+    } else if p.w(j) == .At || p.punct(j, 64) { j = j + 1; sure = true }
+
+    if p.w(j) == .Noon { return p.finish_clock(12 * 3600, 0, .None, j + 1) }
+    if p.w(j) == .Midnight { return p.finish_clock(0, 1, .None, j + 1) }
+    if !es && p.spoken(j, hint) is .Some(c) { return .Some(c) }
+
+    let open = p.before(i)
+    let from = sure || open == .From || open == .Between || (es && open == .Of)
+    let .Some(a) = p.hms(j) else { return .None }
+    j = a.next
+    let (ha, j2) = p.half12(j)
+    j = j2
+    if es && p.spanish_minutes(j) is .Some(e) {
+        let q = p.part(e.1, false)
+        let half = p.half12(e.1)
+        let end = if q is .Some(x) { x.1 } else { half.1 }
+        if sure || q is .Some(_) || !(half.0 is .Neither) {
+            let part: Option<Part> = if q is .Some(x) { .Some(x.0) } else { hint }
+            let (at, day) = resolve(Hms { h: a.h, m: 0, s: 0, colon: false, next: 0 }, half.0, part)?
+            let total = at + e.0 * 60
+            return p.finish_clock((total + DAY) % DAY, if total < 0 { day - 1 } else { day }, .None, end)
+        }
+    }
+    let tail = p.part(j, false)
+    // A range that shares its "pm": "3 to 5pm", "de 3 a 5 de la tarde".
+    if p.joins(j, open) && p.range_end(j + 1) is .Some(b) {
+        let strong = a.colon || !(ha is .Neither) || sure
+        if (strong && b.sure) || (strong && from) || (from && dated) || !(b.half is .Neither) || b.part is .Some(_) {
+            let half = if ha is .Neither { b.half } else { ha }
+            let q: Option<Part> = if b.part is .Some(_) { b.part } else { hint }
+            let (end, end_day) = resolve(b.t, b.half, q)?
+            let (at, day) = resolve(a, half, if ha is .Neither { q } else { .None })?
+            let stop = end + (end_day - day) * DAY
+            // "11 to 1pm" starts in the morning.
+            if ha is .Neither && at > stop && at >= 12 * 3600 { at = at - 12 * 3600 }
+            // "9 to 5" ends in the afternoon.
+            if !b.sure && stop <= at && b.t.h < 12 { stop = stop + 12 * 3600 }
+            return p.finish_clock(at, day, .Some(if stop <= at { stop + DAY } else { stop }), b.next)
+        }
+    }
+    // "o'clock" is three tokens.
+    let k = if p.punct(j + 1, 39) { j + 2 } else { j }
+    if p.w(k) == .Oclock { j = k + 1; sure = true; tail = p.part(j, false) }
+    if !(sure || a.colon || !(ha is .Neither) || tail is .Some(_) || hint is .Some(_)) { return .None }
+    if sure && !es && !a.colon && ha is .Neither && tail is .None {
+        // "At 0", "at 24 frames", "at 3 seconds" and "at 8 and 10 points" aren't times.
+        if a.h < 1 || a.h > 12 || p.w(j) is .Unit { .. } || p.w(j) == .And { return .None }
+    }
+    if hint is .Some(_) && !(sure || a.colon || !(ha is .Neither) || tail is .Some(_)) { return .None }
+    let part = hint
+    if tail is .Some(x) { part = .Some(x.0); j = x.1 }
+    let (at, day) = resolve(a, ha, part)?
+    p.finish_clock(at, day, .None, j)
+}
+
+/// "half past 5", "quarter to 5", "ten past 5".
+priv fn Parser.spoken(p: Parser, i: u64, hint: Option<Part>) -> Option<Clock> {
+    let j = if p.w(i) == .A { i + 1 } else { i }
+    let minutes: i64 = 0
+    match p.w(j) {
+        .Half => { minutes = 30 }
+        .Quarter => { minutes = 15 }
+        .Count { n } => { minutes = n.to_i64() }
+        _ => { return .None }
+    }
+    let to = p.w(j + 1) == .To
+    if !to && p.w(j + 1) != .Past { return .None }
+    if to && p.w(j) == .Half { return .None }
+    // "one to two people" isn't a time.
+    if to && p.w(j) is .Count { .. } && p.before(i) != .At { return .None }
+    let .Some(t) = p.hms(j + 2) else { return .None }
+    if t.colon || t.h > 12 { return .None }
+    let (half, k) = p.half12(t.next)
+    let q = p.part(k, false)
+    let part: Option<Part> = if q is .Some(x) { .Some(x.0) } else { hint }
+    let (at, day) = resolve(t, half, part)?
+    let total = if to { at - minutes * 60 } else { at + minutes * 60 }
+    p.finish_clock((total + DAY) % DAY, if total < 0 { day - 1 } else { day }, .None, if q is .Some(x) { x.1 } else { k })
+}
+
+/// "y media", "y cuarto", "menos diez": minutes after the hour.
+priv fn Parser.spanish_minutes(p: Parser, i: u64) -> Option<(i64, u64)> {
+    let sign: i64 = if p.w(i) == .And { 1 } else if p.w(i) == .Minus { -1 } else { return .None }
+    match p.w(i + 1) {
+        .Half => if sign == 1 { .Some((30, i + 2)) } else { .None }
+        .Quarter => .Some((15 * sign, i + 2))
+        .Count { n } => .Some((n.to_i64() * sign, i + 2))
+        .Num { n, .. } if n < 60 => .Some((n.to_i64() * sign, i + 2))
+        _ => .None
+    }
+}
+
+@derive(Copy)
+priv struct RangeEnd { t: Hms, half: Half12, part: Option<Part>, sure: bool, next: u64 }
+
+priv fn Parser.range_end(p: Parser, i: u64) -> Option<RangeEnd> {
+    let j = if p.lang is .Es && p.w(i) == .The { i + 1 } else { i }
+    if p.w(j) == .Noon { return .Some(RangeEnd { t: Hms { h: 12, m: 0, s: 0, colon: true, next: j + 1 }, half: .Neither, part: .None, sure: true, next: j + 1 }) }
+    if p.w(j) == .Midnight { return .Some(RangeEnd { t: Hms { h: 24, m: 0, s: 0, colon: true, next: j + 1 }, half: .Neither, part: .None, sure: true, next: j + 1 }) }
+    let t = p.hms(j)?
+    // "de 3 a 5 de marzo" and "from 3 to 5 days" aren't times.
+    match p.w(t.next) { .Unit { .. } | .Month { .. } | .Ordinal => { return .None }, _ => {} }
+    if p.w(t.next) == .Of && p.w(t.next + 1) is .Month { .. } { return .None }
+    let (half, k) = p.half12(t.next)
+    let q = p.part(k, false)
+    let next = if q is .Some(x) { x.1 } else { k }
+    let part: Option<Part> = if q is .Some(x) { .Some(x.0) } else { .None }
+    .Some(RangeEnd { t, half, part, sure: t.colon || !(half is .Neither) || q is .Some(_), next })
+}
+
+/// Adds a time zone, if one follows.
+priv fn Parser.finish_clock(p: Parser, at: i64, day: i64, to: Option<i64>, next: u64) -> Option<Clock> {
+    let offset: Option<i32> = .None
+    let j = next
+    if p.w(j) == .Utc || (p.w(j) == .Z && p.glued(j)) { offset = .Some(0); j = j + 1 }
+    .Some(Clock { at, day, to, guess: false, offset, next: j })
+}
+
+/// A length of time: "2 weeks", "an hour and a half", "1h30m".
+@derive(Copy)
+priv struct Span { months: i64, days: i64, secs: i64, fine: bool, next: u64 }
+
+/// An amount in thousandths.
+priv fn Parser.amount(p: Parser, i: u64) -> Option<(i64, u64)> {
+    match p.w(i) {
+        .Num { n, .. } if n <= 1_000_000 => {
+            // "1.5" and, in Spanish, "1,5".
+            let sep = p.punct(i + 1, 46) || (p.lang is .Es && p.punct(i + 1, 44))
+            if sep && p.glued(i + 1) && p.glued(i + 2) && p.w(i + 2) is .Num { n: f, len } {
+                if len > 3 { return .None }
+                let scale: i64 = if len == 1 { 100 } else if len == 2 { 10 } else { 1 }
+                return .Some((n.to_i64() * 1000 + f.to_i64() * scale, i + 3))
+            }
+            .Some((n.to_i64() * 1000, i + 1))
+        }
+        .Count { n } => .Some((n.to_i64() * 1000, i + 1))
+        .Couple => .Some((2000, if p.w(i + 1) == .Of { i + 2 } else { i + 1 }))
+        .Few => .Some((3000, i + 1))
+        .Half => .Some((500, if p.w(i + 1) == .A { i + 2 } else { i + 1 }))
+        .A => match p.w(i + 1) {
+            .Couple | .Few | .Half => p.amount_after_a(i + 1)
+            _ => .Some((1000, i + 1))
+        }
+        _ => .None
+    }
+}
+
+priv fn Parser.amount_after_a(p: Parser, i: u64) -> Option<(i64, u64)> {
+    match p.w(i) {
+        .Couple => .Some((2000, if p.w(i + 1) == .Of { i + 2 } else { i + 1 }))
+        .Few => .Some((3000, i + 1))
+        .Half => .Some((500, i + 1))
+        _ => .None
+    }
+}
+
+/// The unit at `i`. Letters count only when they touch the number, as in "1h30m".
+priv fn Parser.unit(p: Parser, i: u64) -> Option<Unit> {
+    if p.w(i) is .Unit { u } { return if u == .Weekend { .None } else { .Some(u) } }
+    if !p.glued(i) { return .None }
+    match p.w(i) {
+        .H => .Some(Unit.Hour), .M => .Some(Unit.Minute), .S => .Some(Unit.Second), .D => .Some(Unit.Day)
+        _ => .None
+    }
+}
+
+priv fn Parser.span(p: Parser, i: u64) -> Option<Span> {
+    let out = Span { months: 0, days: 0, secs: 0, fine: false, next: i }
+    let j = i
+    for part in 0u64..8 {
+        let k = j
+        if part > 0 && (p.w(k) == .And || p.punct(k, 44)) { k = k + 1 }
+        let .Some((q, a)) = p.amount(k) else { break }
+        // "2 and a half hours".
+        if p.w(a) == .And && p.w(a + 1) == .A && p.w(a + 2) == .Half { q = q + 500; a = a + 3 }
+        let .Some(u) = p.unit(a) else { break }
+        let next = a + 1
+        // "an hour and a half", "hora y media".
+        if p.w(next) == .And {
+            let h = if p.w(next + 1) == .A { next + 2 } else { next + 1 }
+            if p.w(h) == .Half && p.unit(h + 1) is .None { q = q + 500; next = h + 1 }
+        }
+        if !out.add(q, u) { return .None }
+        out.next = next
+        j = next
+    }
+    if out.next == i { .None } else { .Some(out) }
+}
+
+/// Adds `q` thousandths of `u`, or returns false for a fraction with no exact meaning.
+priv fn Span.add(mut s: Span, q: i64, u: Unit) -> bool {
+    let whole = q % 1000 == 0
+    match u {
+        .Year => { if q * 12 % 1000 != 0 { return false }; s.months = s.months + q * 12 / 1000 }
+        .Month => {
+            if q % 500 != 0 { return false }
+            s.months = s.months + q / 1000
+            if !whole { s.days = s.days + 15 }
+        }
+        .Week => { if whole { s.days = s.days + q / 1000 * 7 } else { s.secs = s.secs + q * 7 * DAY / 1000; s.fine = true } }
+        .Day => { if whole { s.days = s.days + q / 1000 } else { s.secs = s.secs + q * DAY / 1000; s.fine = true } }
+        .Hour => { s.secs = s.secs + q * 3600 / 1000; s.fine = true }
+        .Minute => { s.secs = s.secs + q * 60 / 1000; s.fine = true }
+        .Second => { s.secs = s.secs + q / 1000; s.fine = true }
+        .Weekend => { return false }
+    }
+    true
+}

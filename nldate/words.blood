@@ -1,0 +1,337 @@
+/// The words of each language, without case or accents.
+namespace nldate
+
+priv fn english(word: [u8]) -> W {
+    match word.len() {
+        1 => {
+            if word == b"a" { return .A }
+            if word == b"p" { return .P }
+            if word == b"m" { return .M }
+            if word == b"h" { return .H }
+            if word == b"s" { return .S }
+            if word == b"d" { return .D }
+            if word == b"t" { return .T }
+            if word == b"z" { return .Z }
+        }
+        2 => {
+            if word == b"hr" { return .Unit { u: .Hour } }
+            if word == b"wk" { return .Unit { u: .Week } }
+            if word == b"yr" { return .Unit { u: .Year } }
+            if word == b"an" { return .A }
+            if word == b"in" { return .In }
+            if word == b"at" { return .At }
+            if word == b"on" { return .On }
+            if word == b"to" { return .To }
+            if word == b"of" { return .Of }
+            if word == b"by" { return .By }
+            if word == b"am" { return .Am }
+            if word == b"pm" { return .Pm }
+            if word == b"st" || word == b"nd" || word == b"rd" || word == b"th" { return .Ordinal }
+        }
+        3 => {
+            if word == b"mon" { return .Weekday { n: 0, weak: true } }
+            if word == b"tue" { return .Weekday { n: 1, weak: false } }
+            if word == b"wed" { return .Weekday { n: 2, weak: true } }
+            if word == b"thu" { return .Weekday { n: 3, weak: false } }
+            if word == b"fri" { return .Weekday { n: 4, weak: false } }
+            if word == b"sat" { return .Weekday { n: 5, weak: true } }
+            if word == b"sun" { return .Weekday { n: 6, weak: true } }
+            if word == b"may" { return .Month { n: 5, weak: true } }
+            if word == b"jan" { return .Month { n: 1, weak: true } }
+            if word == b"feb" { return .Month { n: 2, weak: true } }
+            if word == b"mar" { return .Month { n: 3, weak: true } }
+            if word == b"apr" { return .Month { n: 4, weak: true } }
+            if word == b"jun" { return .Month { n: 6, weak: true } }
+            if word == b"jul" { return .Month { n: 7, weak: true } }
+            if word == b"aug" { return .Month { n: 8, weak: true } }
+            if word == b"sep" { return .Month { n: 9, weak: true } }
+            if word == b"oct" { return .Month { n: 10, weak: true } }
+            if word == b"nov" { return .Month { n: 11, weak: true } }
+            if word == b"dec" { return .Month { n: 12, weak: true } }
+            if word == b"sec" { return .Unit { u: .Second } }
+            if word == b"min" { return .Unit { u: .Minute } }
+            if word == b"hrs" { return .Unit { u: .Hour } }
+            if word == b"day" { return .Unit { u: .Day } }
+            if word == b"wks" { return .Unit { u: .Week } }
+            if word == b"yrs" { return .Unit { u: .Year } }
+            if word == b"one" { return .Count { n: 1 } }
+            if word == b"two" { return .Count { n: 2 } }
+            if word == b"six" { return .Count { n: 6 } }
+            if word == b"ten" { return .Count { n: 10 } }
+            if word == b"few" { return .Few }
+            if word == b"ago" { return .Ago }
+            if word == b"now" { return .Now }
+            if word == b"and" { return .And }
+            if word == b"the" { return .The }
+            if word == b"utc" || word == b"gmt" { return .Utc }
+            if word == b"end" { return .Finish }
+        }
+        4 => {
+            if word == b"tues" { return .Weekday { n: 1, weak: false } }
+            if word == b"weds" { return .Weekday { n: 2, weak: false } }
+            if word == b"thur" { return .Weekday { n: 3, weak: false } }
+            if word == b"june" { return .Month { n: 6, weak: false } }
+            if word == b"july" { return .Month { n: 7, weak: false } }
+            if word == b"sept" { return .Month { n: 9, weak: true } }
+            if word == b"secs" { return .Unit { u: .Second } }
+            if word == b"mins" { return .Unit { u: .Minute } }
+            if word == b"hour" { return .Unit { u: .Hour } }
+            if word == b"days" { return .Unit { u: .Day } }
+            if word == b"week" { return .Unit { u: .Week } }
+            if word == b"year" { return .Unit { u: .Year } }
+            if word == b"four" { return .Count { n: 4 } }
+            if word == b"five" { return .Count { n: 5 } }
+            if word == b"nine" { return .Count { n: 9 } }
+            if word == b"half" { return .Half }
+            if word == b"next" { return .Next }
+            if word == b"last" { return .Last }
+            if word == b"past" { return .Past }
+            if word == b"this" { return .This }
+            if word == b"from" { return .From }
+            if word == b"till" { return .Until }
+            if word == b"tmrw" { return .Tomorrow }
+            if word == b"noon" { return .Noon }
+        }
+        5 => {
+            if word == b"clock" { return .Oclock }
+            if word == b"thurs" { return .Weekday { n: 3, weak: false } }
+            if word == b"march" { return .Month { n: 3, weak: false } }
+            if word == b"april" { return .Month { n: 4, weak: false } }
+            if word == b"hours" { return .Unit { u: .Hour } }
+            if word == b"weeks" { return .Unit { u: .Week } }
+            if word == b"month" { return .Unit { u: .Month } }
+            if word == b"years" { return .Unit { u: .Year } }
+            if word == b"three" { return .Count { n: 3 } }
+            if word == b"seven" { return .Count { n: 7 } }
+            if word == b"eight" { return .Count { n: 8 } }
+            if word == b"night" { return .Part { p: .Night } }
+            if word == b"after" { return .After }
+            if word == b"later" { return .Later }
+            if word == b"until" { return .Until }
+            if word == b"since" { return .By }
+            if word == b"today" { return .Today }
+            if word == b"start" { return .Start }
+        }
+        6 => {
+            if word == b"oclock" { return .Oclock }
+            if word == b"monday" { return .Weekday { n: 0, weak: false } }
+            if word == b"friday" { return .Weekday { n: 4, weak: false } }
+            if word == b"sunday" { return .Weekday { n: 6, weak: false } }
+            if word == b"august" { return .Month { n: 8, weak: false } }
+            if word == b"second" { return .Unit { u: .Second } }
+            if word == b"minute" { return .Unit { u: .Minute } }
+            if word == b"months" { return .Unit { u: .Month } }
+            if word == b"eleven" { return .Count { n: 11 } }
+            if word == b"twelve" { return .Count { n: 12 } }
+            if word == b"twenty" { return .Count { n: 20 } }
+            if word == b"thirty" { return .Count { n: 30 } }
+            if word == b"couple" { return .Couple }
+            if word == b"before" { return .Before }
+            if word == b"during" { return .By }
+            if word == b"midday" { return .Noon }
+        }
+        7 => {
+            if word == b"tuesday" { return .Weekday { n: 1, weak: false } }
+            if word == b"january" { return .Month { n: 1, weak: false } }
+            if word == b"october" { return .Month { n: 10, weak: false } }
+            if word == b"seconds" { return .Unit { u: .Second } }
+            if word == b"minutes" { return .Unit { u: .Minute } }
+            if word == b"weekend" { return .Unit { u: .Weekend } }
+            if word == b"fifteen" { return .Count { n: 15 } }
+            if word == b"sixteen" { return .Count { n: 16 } }
+            if word == b"morning" { return .Part { p: .Morning } }
+            if word == b"evening" { return .Part { p: .Evening } }
+            if word == b"quarter" { return .Quarter }
+            if word == b"through" { return .Until }
+            if word == b"between" { return .Between }
+            if word == b"tonight" { return .Tonight }
+        }
+        8 => {
+            if word == b"thursday" { return .Weekday { n: 3, weak: false } }
+            if word == b"saturday" { return .Weekday { n: 5, weak: false } }
+            if word == b"february" { return .Month { n: 2, weak: false } }
+            if word == b"november" { return .Month { n: 11, weak: false } }
+            if word == b"december" { return .Month { n: 12, weak: false } }
+            if word == b"thirteen" { return .Count { n: 13 } }
+            if word == b"fourteen" { return .Count { n: 14 } }
+            if word == b"eighteen" { return .Count { n: 18 } }
+            if word == b"nineteen" { return .Count { n: 19 } }
+            if word == b"tomorrow" { return .Tomorrow }
+            if word == b"midnight" { return .Midnight }
+        }
+        9 => {
+            if word == b"wednesday" { return .Weekday { n: 2, weak: false } }
+            if word == b"september" { return .Month { n: 9, weak: false } }
+            if word == b"seventeen" { return .Count { n: 17 } }
+            if word == b"afternoon" { return .Part { p: .Afternoon } }
+            if word == b"yesterday" { return .Yesterday }
+            if word == b"beginning" { return .Start }
+        }
+        _ => {}
+    }
+    .Other
+}
+
+priv fn spanish(word: [u8]) -> W {
+    match word.len() {
+        1 => {
+            if word == b"a" { return .To }
+            if word == b"y" { return .And }
+            if word == b"p" { return .P }
+            if word == b"m" { return .M }
+            if word == b"h" { return .H }
+            if word == b"s" { return .S }
+            if word == b"d" { return .D }
+            if word == b"t" { return .T }
+            if word == b"z" { return .Z }
+            if word == b"o" { return .Ordinal }
+        }
+        2 => {
+            if word == b"hr" { return .Unit { u: .Hour } }
+            if word == b"un" { return .A }
+            if word == b"en" { return .In }
+            if word == b"al" { return .To }
+            if word == b"de" { return .Of }
+            if word == b"el" || word == b"la" { return .The }
+            if word == b"am" { return .Am }
+            if word == b"pm" { return .Pm }
+        }
+        3 => {
+            if word == b"lun" { return .Weekday { n: 0, weak: true } }
+            if word == b"mie" { return .Weekday { n: 2, weak: true } }
+            if word == b"jue" { return .Weekday { n: 3, weak: true } }
+            if word == b"vie" { return .Weekday { n: 4, weak: true } }
+            if word == b"sab" { return .Weekday { n: 5, weak: true } }
+            if word == b"dom" { return .Weekday { n: 6, weak: true } }
+            if word == b"ene" { return .Month { n: 1, weak: true } }
+            if word == b"feb" { return .Month { n: 2, weak: true } }
+            if word == b"mar" { return .Month { n: 3, weak: true } }
+            if word == b"abr" { return .Month { n: 4, weak: true } }
+            if word == b"may" { return .Month { n: 5, weak: true } }
+            if word == b"jun" { return .Month { n: 6, weak: true } }
+            if word == b"jul" { return .Month { n: 7, weak: true } }
+            if word == b"ago" { return .Month { n: 8, weak: true } }
+            if word == b"sep" || word == b"set" { return .Month { n: 9, weak: true } }
+            if word == b"oct" { return .Month { n: 10, weak: true } }
+            if word == b"nov" { return .Month { n: 11, weak: true } }
+            if word == b"dic" { return .Month { n: 12, weak: true } }
+            if word == b"seg" { return .Unit { u: .Second } }
+            if word == b"min" { return .Unit { u: .Minute } }
+            if word == b"hrs" { return .Unit { u: .Hour } }
+            if word == b"dia" { return .Unit { u: .Day } }
+            if word == b"mes" { return .Unit { u: .Month } }
+            if word == b"ano" { return .Unit { u: .Year } }
+            if word == b"uno" { return .Count { n: 1 } }
+            if word == b"dos" { return .Count { n: 2 } }
+            if word == b"una" { return .A }
+            if word == b"par" { return .Couple }
+            if word == b"del" { return .Of }
+            if word == b"las" || word == b"los" { return .The }
+            if word == b"por" { return .By }
+            if word == b"hoy" { return .Today }
+            if word == b"utc" || word == b"gmt" { return .Utc }
+            if word == b"fin" { return .Finish }
+            if word == b"que" { return .Que }
+        }
+        4 => {
+            if word == b"mayo" { return .Month { n: 5, weak: false } }
+            if word == b"sept" { return .Month { n: 9, weak: true } }
+            if word == b"hora" { return .Unit { u: .Hour } }
+            if word == b"dias" { return .Unit { u: .Day } }
+            if word == b"anos" { return .Unit { u: .Year } }
+            if word == b"tres" { return .Count { n: 3 } }
+            if word == b"seis" { return .Count { n: 6 } }
+            if word == b"ocho" { return .Count { n: 8 } }
+            if word == b"diez" { return .Count { n: 10 } }
+            if word == b"once" { return .Count { n: 11 } }
+            if word == b"doce" { return .Count { n: 12 } }
+            if word == b"este" || word == b"esta" { return .This }
+            if word == b"hace" { return .Ago }
+            if word == b"ayer" { return .Yesterday }
+        }
+        5 => {
+            if word == b"lunes" { return .Weekday { n: 0, weak: false } }
+            if word == b"enero" { return .Month { n: 1, weak: false } }
+            if word == b"marzo" { return .Month { n: 3, weak: false } }
+            if word == b"abril" { return .Month { n: 4, weak: false } }
+            if word == b"junio" { return .Month { n: 6, weak: false } }
+            if word == b"julio" { return .Month { n: 7, weak: false } }
+            if word == b"horas" { return .Unit { u: .Hour } }
+            if word == b"finde" { return .Unit { u: .Weekend } }
+            if word == b"meses" { return .Unit { u: .Month } }
+            if word == b"cinco" { return .Count { n: 5 } }
+            if word == b"siete" { return .Count { n: 7 } }
+            if word == b"nueve" { return .Count { n: 9 } }
+            if word == b"trece" { return .Count { n: 13 } }
+            if word == b"tarde" { return .Part { p: .Afternoon } }
+            if word == b"noche" { return .Part { p: .Night } }
+            if word == b"media" || word == b"medio" { return .Half }
+            if word == b"viene" { return .Coming }
+            if word == b"desde" { return .From }
+            if word == b"antes" { return .Before }
+            if word == b"ahora" { return .Now }
+            if word == b"hasta" { return .Until }
+            if word == b"entre" { return .Between }
+            if word == b"menos" { return .Minus }
+            if word == b"final" { return .Finish }
+        }
+        6 => {
+            if word == b"martes" { return .Weekday { n: 1, weak: false } }
+            if word == b"jueves" { return .Weekday { n: 3, weak: false } }
+            if word == b"sabado" { return .Weekday { n: 5, weak: false } }
+            if word == b"agosto" { return .Month { n: 8, weak: false } }
+            if word == b"minuto" { return .Unit { u: .Minute } }
+            if word == b"semana" { return .Unit { u: .Week } }
+            if word == b"cuatro" { return .Count { n: 4 } }
+            if word == b"quince" { return .Count { n: 15 } }
+            if word == b"veinte" { return .Count { n: 20 } }
+            if word == b"cuarto" { return .Quarter }
+            if word == b"pasado" || word == b"pasada" { return .Last }
+            if word == b"dentro" { return .In }
+            if word == b"manana" { return .Tomorrow }
+            if word == b"antier" { return .BeforeYesterday }
+            if word == b"anoche" { return .LastNight }
+            if word == b"inicio" { return .Start }
+        }
+        7 => {
+            if word == b"viernes" { return .Weekday { n: 4, weak: false } }
+            if word == b"domingo" { return .Weekday { n: 6, weak: false } }
+            if word == b"febrero" { return .Month { n: 2, weak: false } }
+            if word == b"octubre" { return .Month { n: 10, weak: false } }
+            if word == b"segundo" { return .Unit { u: .Second } }
+            if word == b"minutos" { return .Unit { u: .Minute } }
+            if word == b"semanas" { return .Unit { u: .Week } }
+            if word == b"catorce" { return .Count { n: 14 } }
+            if word == b"treinta" { return .Count { n: 30 } }
+            if word == b"primero" { return .First }
+            if word == b"proximo" || word == b"proxima" { return .Next }
+            if word == b"despues" { return .After }
+            if word == b"finales" { return .Finish }
+        }
+        8 => {
+            if word == b"segundos" { return .Unit { u: .Second } }
+            if word == b"anteayer" { return .BeforeYesterday }
+            if word == b"mediodia" { return .Noon }
+        }
+        9 => {
+            if word == b"miercoles" { return .Weekday { n: 2, weak: false } }
+            if word == b"setiembre" { return .Month { n: 9, weak: false } }
+            if word == b"noviembre" { return .Month { n: 11, weak: false } }
+            if word == b"diciembre" { return .Month { n: 12, weak: false } }
+            if word == b"dieciseis" { return .Count { n: 16 } }
+            if word == b"dieciocho" { return .Count { n: 18 } }
+            if word == b"madrugada" { return .Part { p: .Dawn } }
+            if word == b"siguiente" { return .Next }
+            if word == b"principio" { return .Start }
+        }
+        10 => {
+            if word == b"septiembre" { return .Month { n: 9, weak: false } }
+            if word == b"diecisiete" { return .Count { n: 17 } }
+            if word == b"diecinueve" { return .Count { n: 19 } }
+            if word == b"medianoche" { return .Midnight }
+            if word == b"principios" { return .Start }
+        }
+        _ => {}
+    }
+    .Other
+}

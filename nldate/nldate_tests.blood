@@ -1,0 +1,330 @@
+/// Expected answers, on Wednesday 2026-12-30 at 10:15. `oracle/compare.mjs` checks many more English
+/// phrases against chrono-node.
+namespace nldate
+
+priv fn at(year: i32, month: std.time.Month, day: std.time.Day, hour: std.time.Hour, minute: std.time.Minute) -> std.time.DateTime {
+    std.time.DateTime { date: std.time.Date { year, month, day }, time: std.time.TimeOfDay { hour, minute, second: 0, nano: 0 } }
+}
+
+priv fn now() -> std.time.DateTime { at(2026, 12, 30, 10, 15) }
+
+priv fn text_of(x: When) -> str {
+    let out = "${x.date}"
+    if x.time is .Some(t) { out.push("T$t") }
+    if x.grain != .Day && x.grain != .Time { out.push(" ${"${x.grain}"[6..]}") }
+    if x.offset is .Some(m) { out.push(if m < 0 { " $m" } else { " +$m" }) }
+    out
+}
+
+/// The one date in `text` as text, or every date separated by `; `.
+priv fn read(text: str, options: Options) -> str {
+    let out = ""
+    for m in find_all(text, now(), options) {
+        if !out.is_empty() { out.push("; ") }
+        out.push(text_of(m.from))
+        if m.to is .Some(end) { out.push(" .. ${text_of(end)}") }
+    }
+    out
+}
+
+/// Every wrong answer, for each phrase alone and inside a sentence, where the match must cover exactly
+/// the phrase.
+priv fn wrong(cases: [(str, str)], lang: Lang, before: str, after: str) -> str {
+    let out = ""
+    for (phrase, want) in cases {
+        let alone = read(phrase, .{ lang })
+        if alone != want { out.push("$phrase: $alone, not $want\n") }
+        let sentence = "$before$phrase$after"
+        let inside = read(sentence, .{ lang })
+        if inside != want { out.push("$sentence: $inside, not $want\n") }
+        if find(sentence, now(), .{ lang }) is .Some(m) && sentence[m.start..m.end] != phrase {
+            out.push("$sentence: matched ${sentence[m.start..m.end]}\n")
+        }
+    }
+    out
+}
+
+test "English phrases" {
+    let cases: Vec<(str, str)> = [
+        ("today", "2026-12-30"),
+        ("tomorrow", "2026-12-31"),
+        ("the day after tomorrow", "2027-01-01"),
+        ("day before yesterday", "2026-12-28"),
+        ("friday", "2027-01-01"),
+        ("wednesday", "2026-12-30"),
+        ("monday", "2027-01-04"),
+        ("this friday", "2027-01-01"),
+        ("next friday", "2027-01-08"),
+        ("next monday", "2027-01-04"),
+        ("last friday", "2026-12-25"),
+        ("last wednesday", "2026-12-23"),
+        ("next week", "2027-01-04 Week"),
+        ("last month", "2026-11-01 Month"),
+        ("next year", "2027-01-01 Year"),
+        ("next march", "2027-03-01 Month"),
+        ("last december", "2025-12-01 Month"),
+        ("this weekend", "2027-01-02 .. 2027-01-03"),
+        ("next weekend", "2027-01-09 .. 2027-01-10"),
+        ("end of month", "2026-12-31"),
+        ("end of next month", "2027-01-31"),
+        ("in 3 days", "2027-01-02"),
+        ("3 days ago", "2026-12-27"),
+        ("a week from now", "2027-01-06"),
+        ("two weeks later", "2027-01-13"),
+        ("in 2 months", "2027-02-28"),
+        ("in a couple of days", "2027-01-01"),
+        ("in half an hour", "2026-12-30T10:45:00"),
+        ("in an hour and 30 minutes", "2026-12-30T11:45:00"),
+        ("2 and a half hours ago", "2026-12-30T07:45:00"),
+        ("an hour and a half ago", "2026-12-30T08:45:00"),
+        ("in 1.5 hours", "2026-12-30T11:45:00"),
+        ("in 2h30m", "2026-12-30T12:45:00"),
+        ("2 days after friday at 5pm", "2027-01-03T17:00:00"),
+        ("3 days before march 3", "2027-02-28"),
+        ("tomorrow at 9", "2026-12-31T09:00:00"),
+        ("tomorrow at noon", "2026-12-31T12:00:00"),
+        ("friday at midnight", "2027-01-02T00:00:00"),
+        ("tonight", "2026-12-30T22:00:00 DayPart"),
+        ("tonight at 8", "2026-12-30T20:00:00"),
+        ("last night at 11", "2026-12-29T23:00:00"),
+        ("tomorrow morning", "2026-12-31T06:00:00 DayPart"),
+        ("tomorrow evening at 8", "2026-12-31T20:00:00"),
+        ("friday evening", "2027-01-01T20:00:00 DayPart"),
+        ("9 in the evening", "2026-12-30T21:00:00"),
+        ("in the morning", "2026-12-31T06:00:00 DayPart"),
+        ("5pm", "2026-12-30T17:00:00"),
+        ("9am", "2026-12-31T09:00:00"),
+        ("12am", "2026-12-31T00:00:00"),
+        ("17:30", "2026-12-30T17:30:00"),
+        ("half past 5", "2026-12-31T05:30:00"),
+        ("quarter to six", "2026-12-31T05:45:00"),
+        ("at 5 o'clock tomorrow", "2026-12-31T05:00:00"),
+        ("5pm tomorrow", "2026-12-31T17:00:00"),
+        ("wednesday at 9", "2027-01-06T09:00:00"),
+        ("wednesday at 11", "2026-12-30T11:00:00"),
+        ("3 to 5pm", "2026-12-30T15:00:00 .. 2026-12-30T17:00:00"),
+        ("11 to 1pm tomorrow", "2026-12-31T11:00:00 .. 2026-12-31T13:00:00"),
+        ("friday from 9 to 5", "2027-01-01T09:00:00 .. 2027-01-01T17:00:00"),
+        ("monday 9am - 11am", "2027-01-04T09:00:00 .. 2027-01-04T11:00:00"),
+        ("10pm to 2am", "2026-12-30T22:00:00 .. 2026-12-31T02:00:00"),
+        ("10am to noon tomorrow", "2026-12-31T10:00:00 .. 2026-12-31T12:00:00"),
+        ("friday to monday", "2027-01-01 .. 2027-01-04"),
+        ("jan 28 - feb 3", "2027-01-28 .. 2027-02-03"),
+        ("march 3", "2027-03-03"),
+        ("december 1", "2027-12-01"),
+        ("31 december", "2026-12-31"),
+        ("Feb 29", "2028-02-29"),
+        ("March 3rd, 2027", "2027-03-03"),
+        ("3rd of march 2028", "2028-03-03"),
+        ("Friday, March 5, 2027 at 3:30 p.m.", "2027-03-05T15:30:00"),
+        ("march 2027", "2027-03-01 Month"),
+        ("march 3-5, 2027", "2027-03-03 .. 2027-03-05"),
+        ("12/25", "2027-12-25"),
+        ("3/4/2027", "2027-03-04"),
+        ("25/12/2027", "2027-12-25"),
+        ("3/4/85", "1985-03-04"),
+        ("2027-03-04", "2027-03-04"),
+        ("2027/03/04 10:20", "2027-03-04T10:20:00"),
+        ("2027-03-04T10:20:30Z", "2027-03-04T10:20:30 +0"),
+        ("2027-03-04T10:20:30.123-05:00", "2027-03-04T10:20:30 -300"),
+        ("3pm UTC", "2026-12-30T15:00:00 +0"),
+    ]
+    assert wrong(cases, .En, "Call Bob on ", ", please. Bring 3 boxes") == ""
+}
+
+test "Spanish phrases" {
+    let cases: Vec<(str, str)> = [
+        ("hoy", "2026-12-30"),
+        ("mañana", "2026-12-31"),
+        ("MAÑANA", "2026-12-31"),
+        ("manana", "2026-12-31"),
+        ("pasado mañana", "2027-01-01"),
+        ("ayer", "2026-12-29"),
+        ("anteayer", "2026-12-28"),
+        ("antes de ayer", "2026-12-28"),
+        ("viernes", "2027-01-01"),
+        ("próximo viernes", "2027-01-01"),
+        ("viernes que viene", "2027-01-01"),
+        ("próximo miércoles", "2027-01-06"),
+        ("viernes pasado", "2026-12-25"),
+        ("pasado viernes", "2026-12-25"),
+        ("próxima semana", "2027-01-04 Week"),
+        ("semana pasada", "2026-12-21 Week"),
+        ("mes que viene", "2027-01-01 Month"),
+        ("año pasado", "2025-01-01 Year"),
+        ("este fin de semana", "2027-01-02 .. 2027-01-03"),
+        ("fin de semana que viene", "2027-01-09 .. 2027-01-10"),
+        ("fin de mes", "2026-12-31"),
+        ("finales de marzo", "2027-03-31"),
+        ("hace 3 días", "2026-12-27"),
+        ("hace una hora y media", "2026-12-30T08:45:00"),
+        ("en media hora", "2026-12-30T10:45:00"),
+        ("en 1,5 horas", "2026-12-30T11:45:00"),
+        ("en 2 horas y 15 minutos", "2026-12-30T12:30:00"),
+        ("dentro de dos semanas", "2027-01-13"),
+        ("2 días después del viernes", "2027-01-03"),
+        ("3 días antes del 3 de marzo", "2027-02-28"),
+        ("mañana por la mañana", "2026-12-31T06:00:00 DayPart"),
+        ("mañana a las 3 de la tarde", "2026-12-31T15:00:00"),
+        ("viernes a las cinco y media de la tarde", "2027-01-01T17:30:00"),
+        ("a las 6 menos cuarto de la tarde", "2026-12-30T17:45:00"),
+        ("a la una", "2026-12-31T01:00:00"),
+        ("a las 17:30", "2026-12-30T17:30:00"),
+        ("a las 17h", "2026-12-30T17:00:00"),
+        ("a mediodía", "2026-12-30T12:00:00"),
+        ("a las 12 de la noche", "2026-12-31T00:00:00"),
+        ("esta noche", "2026-12-30T22:00:00 DayPart"),
+        ("esta mañana", "2026-12-30T06:00:00 DayPart"),
+        ("anoche a las 11", "2026-12-29T23:00:00"),
+        ("lunes por la mañana a las 9", "2027-01-04T09:00:00"),
+        ("5 p. m.", "2026-12-30T17:00:00"),
+        ("3 a 5 de la tarde", "2026-12-30T15:00:00 .. 2026-12-30T17:00:00"),
+        ("lunes de 9 a 14", "2027-01-04T09:00:00 .. 2027-01-04T14:00:00"),
+        ("9:00 a 11:30 mañana", "2026-12-31T09:00:00 .. 2026-12-31T11:30:00"),
+        ("lunes a viernes", "2027-01-04 .. 2027-01-08"),
+        ("3 de marzo", "2027-03-03"),
+        ("3 de marzo de 2028", "2028-03-03"),
+        ("1º de marzo", "2027-03-01"),
+        ("primero de marzo", "2027-03-01"),
+        ("viernes 5 de marzo a las 5pm", "2027-03-05T17:00:00"),
+        ("15 sept. 2027", "2027-09-15"),
+        ("marzo de 2027", "2027-03-01 Month"),
+        ("3 al 5 de marzo", "2027-03-03 .. 2027-03-05"),
+        ("28 de enero al 3 de febrero", "2027-01-28 .. 2027-02-03"),
+        ("día 15 a las 3", "2027-01-15T03:00:00"),
+        ("3/4/2027", "2027-04-03"),
+    ]
+    assert wrong(cases, .Es, "Llama a Ana: ", ", por favor. Trae 3 cajas") == ""
+}
+
+priv fn when_is(text: str, now: std.time.DateTime) -> Option<nldate.When> {
+    let found = nldate.find(text, now, .{ lang: .Es })?
+    .Some(found.from)
+}
+
+test "examples in the README" {
+    assert read("next friday at 3pm", .{}) == "2027-01-08T15:00:00"
+    assert read("2 days after march 3", .{}) == "2027-03-05"
+    assert read("el viernes a las 5 de la tarde", .{ lang: .Es }) == "2027-01-01T17:00:00"
+    let .Some(x) = when_is("nos vemos pasado mañana a las 6 de la tarde", now()) else { assert false; return }
+    assert text_of(x) == "2027-01-01T18:00:00"
+}
+
+test "ordinary text has no dates" {
+    for text in [
+        "feb 30", "2027-02-29", "31 april", "25:00", "17:60", "15 am", "mp3 v5.17:30 1.5.2 10/12/13/14",
+        "one to two people came", "from 3 to 5 people", "between 1 and 10", "1/2 cup and 3/4 more", "we march on",
+        "the sun sat down", "I may go", "this may help", "it is now deprecated", "the 3rd option", "at 0, at 24 frames",
+        "at 3 seconds", "a@5 b", "set in 2D", "in 5000000 years", "in 999999999999999999999 days", "good morning", "100%",
+    ] { std.test.assert_eq(text, read(text, .{}), "") }
+    for text in [
+        "el mar está bravo", "la mañana es larga", "llega tarde", "de 3 a 5", "de 2020 a 2022", "hace mucho", "una hora",
+        "30 de febrero", "y media", "el 5 de cada mes", "fin de la historia",
+    ] { std.test.assert_eq(text, read(text, .{ lang: .Es }), "") }
+}
+
+test "looking back" {
+    let past = Options { near: .Past }
+    assert read("friday", past) == "2026-12-25"
+    assert read("wednesday", past) == "2026-12-30"
+    assert read("march 3", past) == "2026-03-03"
+    assert read("december 31", past) == "2025-12-31"
+    assert read("5pm", past) == "2026-12-29T17:00:00"
+    assert read("wednesday at 11", past) == "2026-12-23T11:00:00"
+    assert read("feb 29", past) == "2024-02-29"
+    assert read("in march", past) == "2026-03-01 Month"
+    // The end of a range still comes after its start.
+    assert read("friday to monday", past) == "2026-12-25 .. 2026-12-28"
+}
+
+test "the order of a date with slashes" {
+    assert read("3/4/2027", .{ order: .Some(.DayMonth) }) == "2027-04-03"
+    assert read("3/4/2027", .{ lang: .Es, order: .Some(.MonthDay) }) == "2027-03-04"
+}
+
+test "several dates and their places in the text" {
+    let text = "Año nuevo: ¿mañana o el viernes a las 9?"
+    let found = find_all(text, now(), .{ lang: .Es })
+    assert found.len() == 2
+    assert text[found[0].start..found[0].end] == "mañana"
+    assert text[found[1].start..found[1].end] == "viernes a las 9"
+    assert find(text, now(), .{ lang: .Es }) == .Some(found[0])
+    assert find("nothing here", now(), .{}) is .None
+}
+
+test "the edges of the calendar" {
+    let last = at(9999, 12, 31, 23, 59)
+    assert find("tomorrow", last, .{}) is .None
+    assert find("in 5 minutes", last, .{}) is .None
+    assert find("next week", last, .{}) is .None
+    assert find("next year", last, .{}) is .None
+    assert find("yesterday", at(1, 1, 1, 0, 0), .{}) is .None
+    assert find("feb 29", last, .{}) is .None
+    assert find("friday", at(-5, 1, 1, 0, 0), .{}) is .None
+    assert find("next month", at(2_000_000_000, 1, 1, 0, 0), .{}) is .None
+}
+
+test "long text takes linear time" {
+    let text = ""
+    for _ in 0..3000 { text.push("monday - 5 to 6 and a half hours, ") }
+    assert find_all(text, now(), .{}).len() == 3000
+}
+
+const WORDS: [str; 72] = [
+    "a", "an", "and", "at", "the", "of", "on", "in", "to", "from", "between", "after", "before", "ago", "later", "now",
+    "next", "last", "this", "half", "quarter", "past", "couple", "few", "end", "start", "day", "days", "week", "month",
+    "year", "hour", "minutes", "weekend", "monday", "sat", "may", "march", "tomorrow", "yesterday", "tonight", "morning",
+    "night", "noon", "midnight", "o'clock", "am", "p.m.", "th", "utc", "de", "del", "el", "la", "las", "y", "que viene",
+    "hace", "dentro de", "pasado", "mañana", "viernes", "marzo", "tarde", "menos", "media", "fin de semana", "por",
+    "antes", "después", "é", "日",
+]
+
+const MARKS: [str; 14] = [" ", " ", " ", " ", " ", "", "-", ":", "/", ",", ".", "–", "'", "+"]
+
+/// Random words, numbers and punctuation from both languages.
+priv fn noise(mut t: std.Tape) -> str {
+    let out = ""
+    for _ in 0..1 + t.pick(12) {
+        match t.pick(3) {
+            0 => out.push("${t.pick(70)}")
+            1 => out.push(["2027", "0", "00", "31", "99999999999999999999", "1000000", "12", "9999"][t.pick(8)])
+            _ => out.push(WORDS[t.pick(72)])
+        }
+        out.push(MARKS[t.pick(14)])
+    }
+    out
+}
+
+@tag("property")
+test "any text gives ordered matches inside it" (seed: u64, mut t: std.Tape) {
+    let text = noise(mut t)
+    let day = std.time.civil_from_days(t.pick(3_652_058).to_i64() - 719_162)
+    let start = std.time.DateTime { date: day, time: now().time }
+    for lang in [Lang.En, Lang.Es] {
+        for near in [Near.Future, Near.Past] {
+            let end: u64 = 0
+            for m in find_all(text, start, .{ lang, near }) {
+                assert m.start >= end && m.end > m.start && m.end <= text.len()
+                // Slicing traps inside a character.
+                assert !text[m.start..m.end].is_empty()
+                assert m.from.date.year >= 1 && m.from.date.year <= 9999
+                if m.to is .Some(to) { assert stamp(to) >= stamp(m.from) }
+                end = m.end
+            }
+        }
+    }
+}
+
+@tag("property")
+test "a written date reads back" (seed: u64, mut t: std.Tape) {
+    let d = std.time.civil_from_days(t.pick(2_200_000).to_i64())
+    let en = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+    let es = ["enero", "febrero", "marzo", "abril", "mayo", "junio", "julio", "agosto", "septiembre", "octubre", "noviembre", "diciembre"]
+    let m = d.month.to_u64() - 1
+    let day = d.day.to_u64()
+    let want = "$d"
+    std.test.assert_eq("iso", read("$d", .{}), want)
+    std.test.assert_eq("en", read("${en[m]} $day, ${d.year}", .{}), want)
+    std.test.assert_eq("es", read("$day de ${es[m]} de ${d.year}", .{ lang: .Es }), want)
+    std.test.assert_eq("us", read("${m + 1}/$day/${d.year}", .{}), want)
+}

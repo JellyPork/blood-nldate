@@ -1,0 +1,8 @@
+/// `nldate-cli`: prints the dates it finds in its arguments or in each line of standard input.
+Package {
+    name: "nldate-cli"
+    version: "0.1.0"
+    entry: "nldate_cli.main"
+    deps: [Dep { name: "nldate", source: .Path { path: "../nldate" }, caps: [] }]
+    caps: [.Env, .Stdio]
+}

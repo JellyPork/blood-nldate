@@ -1,0 +1,45 @@
+/// Finds dates and times in English or Spanish text. The caller gives the current civil time, so
+/// results depend only on the arguments.
+namespace nldate
+
+@derive(Copy, Eq, Show)
+pub enum Lang { En, Es }
+
+/// Which way to look when the text leaves the year, week or day open, as in "march 3" or "friday".
+@derive(Copy, Eq, Show)
+pub enum Near { Future, Past }
+
+/// The order of `3/4/2027`. If only the other order gives a real date, that one is used.
+@derive(Copy, Eq, Show)
+pub enum Order { MonthDay, DayMonth }
+
+/// How much the text said. For `Year`, `Month` and `Week`, `date` is the first day of the period.
+/// `DayPart` means that `time` is a guess for a phrase like "in the evening".
+@derive(Copy, Eq, Show)
+pub enum Grain { Year, Month, Week, Day, DayPart, Time }
+
+@derive(Copy)
+pub struct Options {
+    pub lang: Lang = .En
+    pub near: Near = .Future
+    /// `None` takes month first in English and day first in Spanish.
+    pub order: Option<Order> = .None
+}
+
+@derive(Copy, Eq)
+pub struct When {
+    pub date: std.time.Date
+    pub time: Option<std.time.TimeOfDay>
+    pub grain: Grain
+    /// Minutes east of UTC, if the text had an ISO 8601 offset, "UTC" or "GMT".
+    pub offset: Option<i32>
+}
+
+/// A date in `text[start..end]`. `to` is the end of a range such as "from 3 to 5pm".
+@derive(Eq)
+pub struct Match {
+    pub start: u64
+    pub end: u64
+    pub from: When
+    pub to: Option<When>
+}

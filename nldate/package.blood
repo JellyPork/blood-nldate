@@ -1,0 +1,7 @@
+/// `nldate`: finds dates and times written in ordinary English or Spanish, such as "next friday at
+/// 3pm" or "hace 3 días". No capabilities, no FFI, no dependencies outside `std`.
+Package {
+    name: "nldate"
+    version: "0.1.0"
+    caps: []
+}

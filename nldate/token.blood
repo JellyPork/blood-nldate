@@ -1,0 +1,132 @@
+namespace nldate
+
+@derive(Copy, Eq)
+priv enum Unit { Second, Minute, Hour, Day, Week, Weekend, Month, Year }
+
+@derive(Copy, Eq)
+priv enum Part { Dawn, Morning, Afternoon, Evening, Night }
+
+/// What a word means to the parser, in either language. `weak` marks short forms that are also
+/// ordinary words, such as "sat", "sun" and "may".
+@derive(Copy, Eq)
+priv enum W {
+    End, Other
+    Num { n: u64, len: u64 }
+    Punct { b: u8 }
+    Count { n: u64 }
+    Weekday { n: i64, weak: bool }
+    Month { n: u8, weak: bool }
+    Unit { u: Unit }
+    Part { p: Part }
+    A, Half, Quarter, Couple, Few, First
+    Next, Last, This, Que, Coming
+    In, Ago, From, After, Before, Later, Now, Until
+    At, On, To, And, Of, The, Between, By, Minus, Past
+    Today, Tomorrow, Yesterday, BeforeYesterday, Tonight, LastNight
+    Am, Pm, P, M, H, S, D, T, Z, Utc
+    Noon, Midnight, Oclock, Ordinal
+    Finish, Start
+}
+
+@derive(Copy)
+priv struct Tok { start: u64, end: u64, w: W, glued: bool }
+
+@inline
+priv fn is_digit(b: u8) -> bool { b >= 48 && b <= 57 }
+
+@inline
+priv fn is_letter(b: u8) -> bool { (b | 32) >= 97 && (b | 32) <= 122 }
+
+/// The plain letter for the second byte of a `C3 xx` character, or 0. Upper and lower case are 32 apart.
+priv fn unaccent(b: u8) -> u8 {
+    let c = b | 0x20
+    if c >= 0xa0 && c <= 0xa5 { return 97 }
+    if c == 0xa7 { return 99 }
+    if c >= 0xa8 && c <= 0xab { return 101 }
+    if c >= 0xac && c <= 0xaf { return 105 }
+    if c == 0xb1 { return 110 }
+    if c >= 0xb2 && c <= 0xb6 { return 111 }
+    if c >= 0xb9 && c <= 0xbc { return 117 }
+    0
+}
+
+/// Splits text into words, numbers and punctuation. Words lose case and accents first. A letter from
+/// another script becomes part of a word that means nothing, so it never touches a date.
+priv fn tokens(text: str, lang: Lang) -> Vec<Tok> {
+    let s: [u8] = text
+    let n = s.len()
+    let out: Vec<Tok> = []
+    let i: u64 = 0
+    let glued = false
+    while i < n {
+        let b = s[i]
+        if b == 32 || (b >= 9 && b <= 13) { i = i + 1; glued = false; continue }
+        if b == 0xc2 && i + 1 < n && s[i + 1] == 0xa0 { i = i + 2; glued = false; continue }
+        let start = i
+        if is_digit(b) {
+            let v: u64 = 0
+            while i < n && is_digit(s[i]) {
+                v = std.num.min(v * 10 + (s[i] - 48).to_u64(), 1_000_000_000)
+                i = i + 1
+            }
+            out.push(Tok { start, end: i, w: .Num { n: v, len: i - start }, glued })
+            glued = true
+            continue
+        }
+        if punct_at(s, i) is .Some(q) {
+            i = i + q.1
+            out.push(Tok { start, end: i, w: .Punct { b: q.0 }, glued })
+            glued = true
+            continue
+        }
+        let word: Vec<u8> = []
+        while i < n && !is_digit(s[i]) && s[i] != 32 && !(s[i] >= 9 && s[i] <= 13) && punct_at(s, i) is .None {
+            let c = s[i]
+            if is_letter(c) {
+                word.push(c | 32)
+                i = i + 1
+            } else if c == 0xc3 && i + 1 < n && unaccent(s[i + 1]) != 0 {
+                word.push(unaccent(s[i + 1]))
+                i = i + 2
+            } else if c == 0xcc && i + 1 < n && !word.is_empty() {
+                // A combining accent after its letter.
+                i = i + 2
+            } else if c == 0xc2 && i + 1 < n && s[i + 1] == 0xa0 {
+                break
+            } else if c == 0xc2 && i + 1 < n && (s[i + 1] == 0xba || s[i + 1] == 0xaa) {
+                word.push(111)
+                i = i + 2
+            } else {
+                word.push(63)
+                i = i + 1
+            }
+        }
+        let w = match lang { .En => english(word), .Es => spanish(word) }
+        // "2D" and "21H" aren't days and hours.
+        if word.len() == 1 && s[start] < 97 && (w == .D || w == .H || w == .S) { w = .Other }
+        out.push(Tok { start, end: i, w, glued })
+        glued = true
+    }
+    out
+}
+
+/// The punctuation at `s[i]` as one ASCII byte, and its length. Every dash counts as `-`.
+priv fn punct_at(s: [u8], i: u64) -> Option<(u8, u64)> {
+    let b = s[i]
+    if b < 128 {
+        if is_letter(b) || is_digit(b) || b == 95 { return .None }
+        return .Some((b, 1))
+    }
+    if b == 0xc2 && i + 1 < s.len() && s[i + 1] != 0xa0 {
+        // The ordinal signs in "1º" and "1ª" are letters.
+        if s[i + 1] == 0xba || s[i + 1] == 0xaa { return .None }
+        return .Some((34, 2))
+    }
+    if b == 0xe2 && i + 2 < s.len() && s[i + 1] == 0x80 {
+        let c = s[i + 2]
+        if c >= 0x90 && c <= 0x95 { return .Some((45, 3)) }
+        if c == 0x99 { return .Some((39, 3)) }
+        return .Some((34, 3))
+    }
+    .None
+}
