@@ -1,5 +1,7 @@
 # nldate
 
+[![BloodPkg](https://bloodpkg.org/badge/jellypork/blood-nldate.svg)](https://bloodpkg.org/pkg/jellypork/blood-nldate/)
+
 Finds dates and times written in ordinary English or Spanish, for the
 [Blood](https://github.com/anomalyco/blood) programming language.
 
